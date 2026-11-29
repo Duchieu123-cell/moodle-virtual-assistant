@@ -26,10 +26,25 @@ class ChatService():
         
         if role == 1:
             # Intent: Hỏi kiến thức (RAG)
-            return await RagService.rag(user_msg, data.chat_history)
+            response = await RagService.rag(user_msg, data.chat_history)
+            
+            # Nếu là đoạn chat mới thì tạo title cho cuộc trò chuyện mới
+            if not data.chat_history:
+                title_of_new_conversation = await TalkService.make_title_for_new_conversation(
+                    first_user_msg=user_msg,
+                    first_bot_response=response
+                )
+                logger.info("Generated title for new conversation: %s", title_of_new_conversation)
+                response["new_conversation_title"] = title_of_new_conversation
+            
+            return response
             
         elif role == 2:
             # Intent: Hỏi thông tin cá nhân/DB (Query)
+            # Không cần kiểm tra đoạn chat mới vì đang ở bước 1 
+            # là chuyển đổi tin nhắn thành mã SQL (generate_sql)
+            # Việc tạo title cho đoạn chat mới sẽ được kiểm tra và tạo ở bước 2
+            # là chuyển kết quả truy vấn thành câu trả lời thân thiện (generate_answer)
             return await QueryService.generate_sql(
                 SQLGenerationRequest(
                     message = user_msg,
@@ -39,12 +54,20 @@ class ChatService():
                 )
             )
             
-        elif role == 3:
-            # Intent: Chitchat/System Info (Talk)
-            return await TalkService.talk(user_msg, data.chat_history)
-
         else:
-            return await TalkService.talk(user_msg, data.chat_history)
+            # Intent: Chitchat/System Info (Talk)
+            response = await TalkService.talk(user_msg, data.chat_history)
+            
+            # Nếu là đoạn chat mới thì tạo title cho cuộc trò chuyện mới
+            if not data.chat_history:
+                title_of_new_conversation = await TalkService.make_title_for_new_conversation(
+                    first_user_msg=user_msg,
+                    first_bot_response=response
+                )
+                logger.info("Generated title for new conversation: %s", title_of_new_conversation)
+                response["new_conversation_title"] = title_of_new_conversation
+            
+            return response
 
     @staticmethod
     async def generate_sql(request: SQLGenerationRequest):
@@ -52,4 +75,15 @@ class ChatService():
  
     @staticmethod
     async def generate_answer(request: AnswerGenerationRequest):
-        return await QueryService.generate_answer(request)
+        response = await QueryService.generate_answer(request)
+        
+        # Nếu là đoạn chat mới thì tạo title cho cuộc trò chuyện mới
+        if not request.chat_history:
+            title_of_new_conversation = await TalkService.make_title_for_new_conversation(
+                first_user_msg=request.message,
+                first_bot_response=response
+            )
+            logger.info("Generated title for new conversation: %s", title_of_new_conversation)
+            response["new_conversation_title"] = title_of_new_conversation
+        
+        return response

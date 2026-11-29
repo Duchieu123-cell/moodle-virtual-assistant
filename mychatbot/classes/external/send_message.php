@@ -195,15 +195,22 @@ class send_message extends external_api {
             ];
 
             $response_object = self::call_fastapi_post($postdata);
-            // Tạo tiêu đề cho cuộc trò chuyện mới
-            $title = preg_replace('/^\s+|\s+$/m', '', $message);
-            if (strlen($title) > 30) {
-                $title = substr($title, 0, 30) . ' ...';
+
+            // Tiêu đề cho cuộc trò chuyện mới được chatbot FastAPI server trả về với key 'new_conversation_title' 
+            // fallback: nếu không có thì lấy 30 ký tự đầu tiên của tin nhắn người dùng
+            $new_title = '';
+            if (isset($response_object->new_conversation_title)) {
+                $new_title = $response_object->new_conversation_title;
+            } else {
+                $new_title = preg_replace('/^\s+|\s+$/m', '', $message);
+                if (strlen($new_title) > 30) {
+                    $new_title = substr($new_title, 0, 30) . ' ...';
+                }
             }
             
             $newtitle = new \stdClass();
             $newtitle->userid = $USER->id;
-            $newtitle->title = $title;
+            $newtitle->title = $new_title;
             $newtitle->timecreated = $timecreated;
             $conversationid = $DB->insert_record('local_mychatbot_conversation_titles', $newtitle);
             // Chuẩn bị dữ liệu trả về cho JS trong trường hợp tạo cuộc trò chuyện mới

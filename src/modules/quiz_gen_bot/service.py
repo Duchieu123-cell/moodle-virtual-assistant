@@ -297,8 +297,7 @@ class QuizGenService:
 
             context = await QuizGenService._extract_file_context(file) if has_valid_file else None
             
-            # logger.debug("Extracted quiz context length: %d chars", len(context) if context else 0)
-            logger.info("Context:\n%s", context if context else "(No context)")
+            logger.debug("Extracted quiz context length: %d chars", len(context) if context else 0)
 
             response = await QuizGenService.quiz_generate(
                 context, prompt, num_easy, num_medium, num_hard

@@ -108,7 +108,7 @@ class QueryService():
         }
     
     @staticmethod
-    async def generate_answer(request: AnswerGenerationRequest):
+    async def generate_answer(request: AnswerGenerationRequest) -> dict[str, str]:
         """Bước 2: Chuyển kết quả truy vấn thành câu trả lời thân thiện"""
 
         try:

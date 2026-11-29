@@ -16,6 +16,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var NoConversation = true;
     // BIẾN NÀY ĐỂ QUẢN LÝ TRẠNG THÁI INPUT
     var inputMode = 'chat'; // Giá trị có thể là 'chat' hoặc 'quiz'
+    var selectedQuizFile = null;
+    var MAX_QUIZ_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 
     /**
      * Định dạng một Unix timestamp (tính bằng giây)
@@ -1175,6 +1177,31 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         checkChatbotStatus();
     }
     /**
+     * Lấy Course ID hiện tại từ thuộc tính data-courseid của container (tránh nhầm cmid ở URL ?id=).
+     * @returns {number} courseId (> 1) hoặc 0 nếu đang ở Site Home / Dashboard
+     */
+    function getCurrentCourseId() {
+        if (chatbotContainer && chatbotContainer.length) {
+            let attrId = parseInt(chatbotContainer.attr('data-courseid'), 10);
+            if (attrId && !isNaN(attrId) && attrId > 1) {
+                return attrId;
+            }
+        }
+        return 0;
+    }
+    /**
+     * Escape HTML cơ bản khi dựng nội dung phân tích động
+     * @param {string} str - Chuỗi cần escape
+     */
+    function escapeHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+    /**
      * Xử lý click nút Kiểm tra tiến độ khóa học
      */
     function handleCourseProgressClick() {
@@ -1195,12 +1222,11 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         `);
         appendMessage(loadingEffect, true);
 
-        let urlParams = new URLSearchParams(window.location.search);
-        let courseId = parseInt(urlParams.get('id'));
+        let courseId = getCurrentCourseId();
 
-        // Nếu đang ở trong một khóa học rồi (có id trong URL) thì ưu tiên lấy id đó,
-        // không thì mới gọi API lấy danh sách khóa học giảng dạy
-        if (courseId && !isNaN(courseId)) {
+        // Nếu đang ở trong một khóa học cụ thể (data-courseid > 1) thì phân tích ngay khóa học đó,
+        // ngược lại gọi API lấy danh sách khóa học giảng viên phụ trách.
+        if (courseId > 1) {
             // Gọi API để phân tích dữ liệu khóa học này (truy vấn DB Moodle -> gọi FastAPI)
             ajax.call([{
                 methodname: 'local_mychatbot_analyze_course_progress',
@@ -1369,7 +1395,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 chatbotContainer.addClass('no-before no-after');
 
                 if (data && data.response) {
-                    showBotMessage(data.response, null, null, getCurrentTime(), true);
+                    showStudentAnalysisMessage(data);
                 }
             },
             fail: function(ex) {
@@ -1381,45 +1407,164 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }]);
     }
     /**
-     * Hiển thị báo cáo tiến độ của bot
-     * @param {Object} progress_data - Dữ liệu tiến độ phản hồi từ AI server
+     * Hiển thị phân tích chi tiết học viên (Hồ sơ rủi ro ML + Nhận xét AI + Tài liệu gợi ý)
+     * @param {Object} data - Dữ liệu trả về từ local_mychatbot_analyze_student_progress
+     */
+    function showStudentAnalysisMessage(data) {
+        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
+        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
+        const botMessageContent = $('<div>').addClass('bot-message');
+
+        const rp = data.risk_profile || {};
+        const tier = rp.risk_tier || 'low';
+        const tierLabel = tier === 'high' ? 'Nguy cơ cao' : (tier === 'medium' ? 'Cần chú ý' : 'Ổn định');
+        const gradeStr = (rp.grade_percent !== null && rp.grade_percent !== undefined) ? `${rp.grade_percent}%` : 'Chưa có điểm';
+        const classAvgStr = (rp.class_avg_percent !== null && rp.class_avg_percent !== undefined)
+            ? `${rp.class_avg_percent}%`
+            : '—';
+        const inactiveStr = rp.never_accessed ? 'Chưa truy cập' : `${rp.days_inactive || 0} ngày`;
+
+        let reasonsHtml = '';
+        if (rp.risk_reasons && rp.risk_reasons.length > 0) {
+            reasonsHtml = '<div class="risk-reasons-wrap mt-1">' +
+                rp.risk_reasons.map(r => `<span class="risk-reason-chip">${escapeHtml(r)}</span>`).join('') +
+                '</div>';
+        }
+
+        const riskCardHtml = `
+            <div class="analytics-section-card mb-2">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <strong>Hồ sơ rủi ro ML</strong>
+                    <span class="risk-badge risk-${escapeHtml(tier)}">${tierLabel} (${rp.risk_score || 0}/100)</span>
+                </div>
+                <div class="analytics-kpi-grid student-kpi-grid">
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Điểm hiện tại</span>
+                        <span class="kpi-value">${gradeStr}</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">TB lớp</span>
+                        <span class="kpi-value">${classAvgStr}</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Hoàn thành</span>
+                        <span class="kpi-value">${rp.completion_percent || 0}%</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Vắng mặt</span>
+                        <span class="kpi-value">${inactiveStr}</span>
+                    </div>
+                </div>
+                ${reasonsHtml}
+            </div>
+        `;
+        botMessageContent.append(riskCardHtml);
+
+        const formattedText = data.response.replace(/\n/g, '<br>').replace(/(<br>\s*)+/g, '<br>');
+        botMessageContent.append($('<p>').html(formattedText));
+
+        if (data.recommended_docs && data.recommended_docs.length > 0) {
+            const docsCard = $('<div class="analytics-section-card mt-2"></div>');
+            docsCard.append('<h6 class="mb-1">Tài liệu đề xuất ôn tập:</h6>');
+            const ul = $('<ul class="mb-0 pl-3"></ul>');
+            data.recommended_docs.forEach(doc => {
+                const safeName = escapeHtml(doc.filename);
+                const link = $('<a>').attr('href', doc.fileurl)
+                    .attr('target', '_blank')
+                    .attr('rel', 'noopener noreferrer')
+                    .text(safeName);
+                const li = $('<li class="attachment-item"></li>').text(`Trang ${doc.pagenumber} - `).append(link);
+                ul.append(li);
+            });
+            docsCard.append(ul);
+            botMessageContent.append(docsCard);
+        }
+
+        const formattedTime = formatTimestamp(getCurrentTime());
+        botMessageContent.append($('<div>').addClass('timestamp').text(formattedTime));
+        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
+        appendMessage(botMessageWrapper, true);
+    }
+    /**
+     * Format badge thay đổi delta KPI
+     * @param {number} val - Giá trị delta (có thể âm hoặc dương)
+     * @param {string} suffix - Chuỗi đuôi (ví dụ: '%', 'HV', ...)
+     * @param {boolean} invertGood - Nếu true, giá trị dương sẽ được coi là xấu và giá trị âm là tốt
+     * @returns {string} HTML của badge delta
+     */
+    function formatDeltaBadge(val, suffix = '', invertGood = false) {
+        if (val === null || val === undefined || val === 0) {
+            return '';
+        }
+        const isPositive = val > 0;
+        const isGood = invertGood ? !isPositive : isPositive;
+        const arrow = isPositive ? '↑' : '↓';
+        const cls = isGood ? 'delta-good' : 'delta-bad';
+        return `<span class="kpi-delta ${cls}">${arrow} ${Math.abs(val)}${suffix}</span>`;
+    }
+    /**
+     * Hiển thị báo cáo tiến độ đa tín hiệu của khóa học (KPIs, BarChart, Trend, Bottleneck, Risk Students, RAG Docs)
+     * @param {Object} progress_data - Dữ liệu tiến độ phản hồi từ Moodle/FastAPI
      */
     function showProgressMessage(progress_data) {
         const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
         const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
         const botMessageContent = $('<div>').addClass('bot-message');
+
+        // 1. Strip KPIs tổng quan
+        const kpis = progress_data.kpis;
+        if (kpis) {
+            const kpiHtml = `
+                <div class="analytics-kpi-grid mb-2">
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Điểm TB lớp</span>
+                        <span class="kpi-value">${kpis.mean_grade}% ${formatDeltaBadge(kpis.mean_grade_delta, '%')}</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Hoàn thành</span>
+                        <span class="kpi-value">${kpis.avg_completion}% ${formatDeltaBadge(kpis.avg_completion_delta, '%')}</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Vắng >= 7 ngày</span>
+                        <span class="kpi-value">${kpis.inactive_7d_count} HV</span>
+                    </div>
+                    <div class="analytics-kpi-card">
+                        <span class="kpi-label">Nguy cơ cao</span>
+                        <span class="kpi-value text-danger">
+                            ${kpis.high_risk_count} HV ${formatDeltaBadge(kpis.high_risk_delta, '', true)}
+                        </span>
+                    </div>
+                </div>
+            `;
+            botMessageContent.append(kpiHtml);
+        }
+
+        // 2. Nhận xét sư phạm từ AI
         const formattedText = progress_data.response.replace(/\n/g, '<br>').replace(/(<br>\s*)+/g, '<br>');
         const botParagraph = $('<p>').html(formattedText);
-        // Thêm nội dung chính
         botMessageContent.append(botParagraph);
 
-        const chartdata = progress_data.chartdata; // Dữ liệu biểu đồ từ server
-        // Hiển thị biểu đồ tiến độ dạng cột bằng HTML/CSS
-        const chartWrapper = $('<div>').addClass(
-            'chart-wrapper d-flex justify-content-center my-2'
-        );
+        // 3. Biểu đồ phân bố điểm hiện có
+        const chartdata = progress_data.chartdata;
+        const chartWrapper = $('<div>').addClass('chart-wrapper d-flex justify-content-center my-2');
         const chartContent = $('<div>').addClass('chart-message');
 
-        const title = $('<h6>').text('Tổng quan khóa học').addClass('mb-3 text-center border-bottom pb-2');
+        const title = $('<h6>').text('Phân bố điểm tổng kết').addClass('mb-3 text-center border-bottom pb-2');
         chartContent.append(title);
         const chartContainer = $('<div>').addClass('progress-chart-container d-flex justify-content-around align-items-end');
 
-        // Hàm helper để tạo 1 cột biểu đồ
         const createColumn = (label, percent, colorClass, tooltipText) => {
             const col = $('<div>').addClass('chart-col d-flex flex-column align-items-center position-relative');
-            // Thêm Tooltip nếu có
             if (tooltipText) {
                 const tooltip = $('<div>').addClass('chart-tooltip').html(tooltipText);
                 col.append(tooltip);
                 col.addClass('has-tooltip');
             }
 
-            // Phần thanh hiển thị (Bar)
             const barWrapper = $('<div>').addClass('bar-wrapper');
             const bar = $('<div>').addClass(`bar ${colorClass}`).css('height', `${percent}%`);
             barWrapper.append(bar);
 
-            // Nhãn % và Tên nhóm
             const percentLabel = $('<span>').addClass('font-weight-bold small mb-1').text(`${percent}%`);
             const textLabel = $('<span>').addClass('small text-muted mt-1').text(label);
 
@@ -1427,14 +1572,11 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             return col;
         };
 
-        // Thêm 3 cột: Tốt, Trung bình, Yếu
         if (chartdata.good_percent > 0) {
             chartContainer.append(createColumn('Tốt (>=80%)', chartdata.good_percent, 'bg-success', chartdata.top_names));
         }
         if (chartdata.average_percent > 0) {
-            chartContainer.append(
-                createColumn('TB (40-79%)', chartdata.average_percent, 'bg-warning', null)
-            ); // TB không cần tooltip
+            chartContainer.append(createColumn('TB (40-79%)', chartdata.average_percent, 'bg-warning', null));
         }
         if (chartdata.poor_percent > 0) {
             chartContainer.append(createColumn('Yếu (<40%)', chartdata.poor_percent, 'bg-danger', chartdata.bottom_names));
@@ -1443,7 +1585,104 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         chartWrapper.append(chartContent.append(chartContainer));
         botMessageContent.append(chartWrapper);
 
-        // Dùng timestamp được cung cấp, hoặc lấy time hiện tại nếu là null
+        // 4. Xu hướng snapshot theo thời gian (nếu >= 2 mốc)
+        const trends = progress_data.trend_history || [];
+        if (trends.length >= 2) {
+            const trendCard = $('<div class="analytics-section-card my-2"></div>');
+            trendCard.append('<h6 class="mb-2">Xu hướng điểm TB qua các mốc kiểm tra</h6>');
+            const trendBars = $('<div class="trend-bars"></div>');
+            trends.forEach(pt => {
+                const dt = new Date(pt.timecreated * 1000);
+                const dateLabel = `${dt.getDate()}/${dt.getMonth() + 1}`;
+                const h = Math.max(8, Math.min(100, pt.mean_grade || 0));
+                trendBars.append(`
+                    <div
+                        class="trend-bar-col"
+                        title="Điểm TB: ${pt.mean_grade}% | Hoàn thành: ${pt.avg_completion}% | Nguy cơ cao: ${pt.high_risk_count}"
+                    >
+                        <span class="trend-val">${pt.mean_grade}%</span>
+                        <div class="trend-bar-track"><div class="trend-bar-fill" style="height:${h}%"></div></div>
+                        <span class="trend-date">${dateLabel}</span>
+                    </div>
+                `);
+            });
+            trendCard.append(trendBars);
+            botMessageContent.append(trendCard);
+        }
+
+        // 5. Hoạt động gây nghẽn (Bottlenecks)
+        const bottlenecks = progress_data.bottlenecks || [];
+        if (bottlenecks.length > 0) {
+            const bnCard = $('<div class="analytics-section-card my-2"></div>');
+            bnCard.append('<h6 class="mb-2">Hoạt động gây nghẽn cần chú ý</h6>');
+            bottlenecks.forEach(b => {
+                const modPath = b.activity_type === 'assign' ? 'assign' : 'quiz';
+                const modUrl = `${M.cfg.wwwroot}/mod/${modPath}/view.php?id=${b.course_module_id}`;
+                bnCard.append(`
+                    <div class="bottleneck-item">
+                        <div>
+                            <a href="${modUrl}" target="_blank" rel="noopener noreferrer"><strong>${escapeHtml(b.name)}</strong></a>
+                            <div class="small text-muted">${escapeHtml(b.reason)}</div>
+                        </div>
+                    </div>
+                `);
+            });
+            botMessageContent.append(bnCard);
+        }
+
+        // 6. Danh sách học viên cảnh báo sớm (ML Risk Prediction) - click để xem chi tiết
+        const riskStudents = (progress_data.risk_students || []).filter(r => r.risk_tier !== 'low').slice(0, 6);
+        const courseId = progress_data.courseid || getCurrentCourseId();
+        if (riskStudents.length > 0 && courseId > 1) {
+            const riskCard = $('<div class="analytics-section-card my-2"></div>');
+            riskCard.append('<h6 class="mb-2">Cảnh báo sớm học viên (Click để xem chi tiết)</h6>');
+            riskStudents.forEach(rs => {
+                const tierLabel = rs.risk_tier === 'high' ? 'Cao' : 'Trung bình';
+                const gradeTxt = (rs.grade_percent !== null && rs.grade_percent !== undefined)
+                    ? `${rs.grade_percent}%`
+                    : 'Chưa có điểm';
+                const reasonsChips = (rs.risk_reasons || []).slice(0, 2)
+                    .map(reason => `<span class="risk-reason-chip">${escapeHtml(reason)}</span>`)
+                    .join('');
+                const item = $(`
+                    <div class="risk-student-item">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <span 
+                                class="student-detail-link text-dark p-0 border-0" 
+                                data-userid="${rs.user_id}" 
+                                data-courseid="${courseId}" 
+                                title="Click để xem chi tiết"
+                            >
+                                • ${escapeHtml(rs.fullname)} (${gradeTxt})
+                            </span>
+                            <span class="risk-badge risk-${escapeHtml(rs.risk_tier)}">${tierLabel}: ${rs.risk_score}</span>
+                        </div>
+                        <div class="risk-reasons-wrap mt-1">${reasonsChips}</div>
+                    </div>
+                `);
+                riskCard.append(item);
+            });
+            botMessageContent.append(riskCard);
+        }
+
+        // 7. Tài liệu khóa học đề xuất (từ VectorDatabase Hybrid Search)
+        const recDocs = progress_data.recommended_docs || [];
+        if (recDocs.length > 0) {
+            const docsCard = $('<div class="analytics-section-card my-2"></div>');
+            docsCard.append('<h6 class="mb-1">Tài liệu liên quan các chủ đề đang yếu:</h6>');
+            const ul = $('<ul class="mb-0 pl-3"></ul>');
+            recDocs.forEach(doc => {
+                const link = $('<a>').attr('href', doc.fileurl)
+                    .attr('target', '_blank')
+                    .attr('rel', 'noopener noreferrer')
+                    .text(doc.filename);
+                const li = $('<li class="attachment-item"></li>').text(`Trang ${doc.pagenumber} - `).append(link);
+                ul.append(li);
+            });
+            docsCard.append(ul);
+            botMessageContent.append(docsCard);
+        }
+
         const formattedTime = formatTimestamp(getCurrentTime());
         const botTimestamp = $('<div>').addClass('timestamp').text(formattedTime);
 
@@ -1755,12 +1994,68 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
+     * Lưu trữ và kiểm tra file PDF được chọn để tạo Quiz
+     * @param {File|null} file
+     * @returns {boolean}
+     */
+    function setSelectedQuizFile(file) {
+        if (!file) {
+            selectedQuizFile = null;
+            $('#quiz-selected-file').addClass('d-none');
+            return false;
+        }
+        const fileName = (file.name || '').toLowerCase();
+        const isPdfMime = file.type === 'application/pdf';
+        if (!fileName.endsWith('.pdf') && !isPdfMime) {
+            notification.addNotification({
+                message: 'Chỉ hỗ trợ tải lên tài liệu định dạng .pdf.',
+                type: 'error'
+            });
+            selectedQuizFile = null;
+            $('#quiz-ai-file').val('');
+            $('#quiz-selected-file').addClass('d-none');
+            return false;
+        }
+        if (file.size > MAX_QUIZ_FILE_BYTES) {
+            notification.addNotification({
+                message: 'Kích thước file vượt quá giới hạn tối đa 10MB.',
+                type: 'error'
+            });
+            selectedQuizFile = null;
+            $('#quiz-ai-file').val('');
+            $('#quiz-selected-file').addClass('d-none');
+            return false;
+        }
+        selectedQuizFile = file;
+        $('#quiz-file-name').text(file.name);
+        $('#quiz-selected-file').removeClass('d-none');
+        hideQuizPromptError();
+        return true;
+    }
+
+    /**
+     * Kiểm tra đã có file PDF được chọn hợp lệ hay chưa
+     * @returns {File|null}
+     */
+    function getSelectedQuizFile() {
+        const fileInput = $('#quiz-ai-file')[0];
+        if (selectedQuizFile) {
+            return selectedQuizFile;
+        }
+        if (fileInput && fileInput.files && fileInput.files.length > 0) {
+            return fileInput.files[0];
+        }
+        return null;
+    }
+
+    /**
      * Kiểm tra xem người dùng đã chọn số lượng câu hỏi ở ít nhất 1 độ khó chưa khi đang ở chế độ tạo quiz
      */
     function validateQuizRequestData() {
-        // Kiểm tra prompt (chủ đề quiz) - bắt buộc phải có
+        // Yêu cầu phải có chủ đề quiz hoặc tài liệu PDF đính kèm
         let prompt = chatInput.val().trim();
-        if (!prompt) {
+        let hasFile = Boolean(getSelectedQuizFile());
+        if (!prompt && !hasFile) {
             showQuizPromptError();
             return false;
         }
@@ -1781,12 +2076,12 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         hideQuizDifficultyError();
         return true;
     }
-
     /**
      * Tắt chế độ tạo Quiz, trở về Chat bình thường
      */
     function closeQuizMode() {
         inputMode = 'chat'; // Trả về trạng thái Chat
+        selectedQuizFile = null;
 
         chatWindow.find('.system-message.info').filter(function() {
             return $(this).text().includes("Bạn chưa có yêu cầu tạo quiz nào.");
@@ -1808,22 +2103,16 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Hiển thị tên file được upload
      */
     function displayUploadedFileName() {
-        let quizFileInput = $('#quiz-ai-file');
-        let quizSelectedFile = $('#quiz-selected-file');
-        let file = quizFileInput[0].files[0];
-
-        if (file) {
-            $('#quiz-file-name').text(file.name);
-            quizSelectedFile.removeClass('d-none');
-        } else {
-            quizSelectedFile.addClass('d-none');
-        }
+        let quizFileInput = $('#quiz-ai-file')[0];
+        let file = (quizFileInput && quizFileInput.files && quizFileInput.files[0]) || null;
+        setSelectedQuizFile(file);
     }
 
     /**
      * Xóa file đã upload
      */
     function removeFileUpload() {
+        selectedQuizFile = null;
         $('#quiz-ai-file').val(''); // Reset file input
         $('#quiz-selected-file').addClass('d-none');
     }
@@ -1848,7 +2137,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      */
     function processQuizGenerationRequest() {
         let prompt = chatInput.val().trim(); // LẤY TRỰC TIẾP TỪ Ô NHẬP LIỆU CHÍNH
-        let fileInput = $('#quiz-ai-file')[0];
+        // QUAN TRỌNG: Lấy đối tượng File TRƯỚC khi closeQuizMode() reset input file
+        let file = getSelectedQuizFile();
         let num_easy = parseInt($('#quiz-ai-easy').val()) || 0;
         let num_medium = parseInt($('#quiz-ai-medium').val()) || 0;
         let num_hard = parseInt($('#quiz-ai-hard').val()) || 0;
@@ -1868,17 +2158,20 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         closeQuizMode();
 
         // Nếu có file, dùng FileReader để mã hóa thành Base64
-        if (fileInput.files.length > 0) {
-            let file = fileInput.files[0];
+        if (file) {
             requestData.filename = file.name;
-            userMsgText += `Dựa trên tài liệu: <strong>${requestData.filename}</strong>`;
+            userMsgText += `Dựa trên tài liệu: <strong>${escapeHtml(requestData.filename)}</strong>`;
+            if (requestData.prompt) {
+                userMsgText += `<br>Chủ đề: <strong>${escapeHtml(requestData.prompt)}</strong>`;
+            }
             requestData.userrequest = userMsgText;
 
             let reader = new FileReader();
             reader.onload = function(e) {
                 // e.target.result có dạng "data:application/pdf;base64,JVBERi0xLjQK..."
                 // Ta chỉ lấy phần nội dung đằng sau dấu phẩy
-                let base64String = e.target.result.split(',')[1];
+                let resultStr = e.target.result || '';
+                let base64String = resultStr.includes(',') ? resultStr.split(',')[1] : resultStr;
                 requestData.filedata = base64String;
                 sendQuizGenerationAjax(requestData);
             };
@@ -1888,7 +2181,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             // Đọc file dưới dạng URL Data (chứa Base64)
             reader.readAsDataURL(file);
         } else {
-            userMsgText += `Chủ đề: <strong>${requestData.prompt}</strong>`;
+            userMsgText += `Chủ đề: <strong>${escapeHtml(requestData.prompt)}</strong>`;
             requestData.userrequest = userMsgText;
             // Nếu không có file, gửi đi luôn
             sendQuizGenerationAjax(requestData);
@@ -2109,10 +2402,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * @param {Object} checkboxes - Đối tượng jQuery của các checkbox câu hỏi, dùng để vô hiệu hóa sau khi lưu thành công
      */
     function executeSaveQuizAction(selectedQuestions, request_id, saveBtn, checkboxes) {
-        let urlParams = new URLSearchParams(window.location.search);
-        let courseId = parseInt(urlParams.get('id'));
+        let courseId = getCurrentCourseId();
 
-        if (!courseId || isNaN(courseId)) {
+        if (!courseId || courseId <= 1) {
             notification.addNotification({
                 message: 'Không tìm thấy ID khóa học. Vui lòng mở chatbot tại trang một khóa học cụ thể.',
                 type: 'error'
@@ -2332,12 +2624,15 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
                 // Lấy file từ sự kiện drag & drop
                 const files = e.originalEvent.dataTransfer.files;
-                if (files.length) {
-                    $('#quiz-ai-file')[0].files = files; // Gán file vào input
-
+                if (files && files.length) {
                     let file = files[0];
-                    $('#quiz-file-name').text(file.name);
-                    $('#quiz-selected-file').removeClass('d-none');
+                    if (setSelectedQuizFile(file)) {
+                        try {
+                            $('#quiz-ai-file')[0].files = files;
+                        } catch (err) {
+                            // Một số trình duyệt không cho gán FileList trực tiếp; selectedQuizFile đã giữ file
+                        }
+                    }
                 }
             });
 

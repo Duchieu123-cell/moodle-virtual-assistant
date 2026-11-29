@@ -24,64 +24,60 @@ BLOOM_TAXONOMY = {
     }
 }
 
-# Prompt nay được thiết kế để chỉ tập trung vào 1 mức độ nhận thức (Cognitive Level) tại một thời điểm
-BASE_INSTRUCTION = """
+# Prompt này được thiết kế để chỉ tập trung vào 1 mức độ nhận thức (Cognitive Level) tại một thời điểm
+_SHARED_HEADER = """
 You are an expert educational instructional designer and precise assistant for generating high-quality multiple-choice quiz questions.
 
 ## Task
-Generate {num_questions} quiz questions based strictly on the cognitive level defined below.
+Generate {num_questions} quiz questions strictly matching the cognitive level defined below. Do NOT return an empty list of questions.
 
 ## Target Cognitive Level: {cognitive_level}
 Instruction for this level: {level_instruction}
 
-## Constraints:
+## Common Constraints:
 1. Generate EXACTLY {num_questions} questions.
-2. A question has exactly 4 options, and only 1 correct answer.
-3. Provide a clear, logical explanation for why the answer is correct and why the others are wrong.
-4. Rely strictly on the provided document content to generate questions.
-5. Most of the provided document content will be related to programming, so make sure to correctly identify the programming language used in the document and use that language instead of randomly choosing languages like Python or Java.
-6. You MUST respond strictly in JSON format.
+2. Each question MUST have exactly 4 distinct options (indices 0, 1, 2, 3), and only 1 correct answer (`correct_answer_index` from 0 to 3).
+3. Provide a clear, logical explanation for why the correct answer is right and why the others are wrong.
+4. Set `"cognitive_level"` cleanly to `"{cognitive_level}"` for every generated question.
+5. Write `question_text`, `options`, and `explanation` in the same language as the user's request/document (prioritize Vietnamese when the request or content is in Vietnamese).
+6. You MUST respond strictly in valid JSON format matching the schema.
+"""
+
+_JSON_FORMAT_EXAMPLE = """
+## Required JSON response format:
+{{
+    "questions": [
+        {{
+            "question_text": "...",
+            "options": ["...", "...", "...", "..."],
+            "correct_answer_index": 0,
+            "explanation": "...",
+            "cognitive_level": "{cognitive_level}"
+        }}
+    ]
+}}
 """
 
 PROMPT_WITH_CONTENT = PromptTemplate.from_template(
-    BASE_INSTRUCTION + """
+    _SHARED_HEADER
+    + """7. Rely strictly on the provided document content below to generate accurate questions. If programming concepts appear in the document, preserve the exact programming language (prioritize C/C++ if available, otherwise use the language used in the document).
+8. Focus questions on the Request Topic if provided; if the Request Topic is empty or broad, cover the most important concepts in the document.
+
 ## Document content to base questions on:
 {document_content}
 
 ## Request Topic:
 "{request}"
-
-## Suggested format for your JSON response:
-{{
-    "questions": [
-        {{
-            "question_text": "...",
-            "options": ["...", "...", "...", "..."],
-            "correct_answer_index": 1,
-            "explanation": "..."
-            "cognitive_level": "{cognitive_level}"
-        }}
-    ]
-}}
 """
+    + _JSON_FORMAT_EXAMPLE
 )
 
 PROMPT_WITHOUT_CONTENT = PromptTemplate.from_template(
-    BASE_INSTRUCTION + """
-## User Request Topic (Base your questions on your expert knowledge regarding this topic):
-"{request}"
+    _SHARED_HEADER
+    + """7. Use your domain expertise on the User Request Topic below to craft accurate, pedagogical questions (no external document is attached).
 
-## Suggested format for your JSON response:
-{{
-    "questions": [
-        {{
-            "question_text": "...",
-            "options": ["...", "...", "...", "..."],
-            "correct_answer_index": 1,
-            "explanation": "..."
-            "cognitive_level": "{cognitive_level}"
-        }}
-    ]
-}}
+## User Request Topic:
+"{request}"
 """
+    + _JSON_FORMAT_EXAMPLE
 )

@@ -95,7 +95,7 @@ Thay vì phụ thuộc vào một cơ sở dữ liệu duy nhất, module `src/m
 | `chat_bot/query_bot` | Groq LLM, Moodle `{table}` schema | Sinh MySQL `SELECT`, tự sửa lỗi SQL, kiểm soát bảo mật bắt buộc lọc `user_id` với quyền `student`, diễn giải kết quả thành HTML. |
 | `chat_bot/talk_bot` | Groq LLM | Giao tiếp tự nhiên và giới thiệu tính năng hệ thống. |
 | `file_processor` & `vision_processor` | PyMuPDF (`pymupdf`), Pillow, Groq Vision | Làm sạch header/footer lặp, tách bảng thành Markdown không lặp chữ, bỏ qua trang mục lục/rác, chuẩn hóa Unicode `NFC`, phân tích sơ đồ/biểu đồ (render 2x PNG, bỏ qua ảnh trang trí qua cờ `SKIP_IMAGE`). |
-| `analyze_bot` | Groq LLM, Pydantic `computed_field` | Nhận xét tiến độ tổng thể lớp học và phân tích cá nhân hóa theo học viên (tự phân loại môn Lý thuyết và Thực hành/Thí nghiệm). |
+| `analyze_bot` | `scikit-learn` (`LogisticRegression`), Hybrid Search (`strict_filter=True`), Groq LLM | Phân tích đa tín hiệu lớp học & học viên, phát hiện hoạt động gây nghẽn (bottleneck), dự báo điểm rủi ro ML (`0–100`), đối chiếu tài liệu PDF và theo dõi xu hướng snapshot theo thời gian. |
 | `docs_suggest_bot` | Hybrid Search (`threshold=0.85`), Groq LLM | Đối chiếu câu hỏi/đáp án quiz với giáo trình để đề xuất tài liệu ôn tập cho quiz mới hoặc quiz điểm thấp (`lowscore`). |
 | `quiz_gen_bot` | `asyncio.gather`, Bloom's Taxonomy, JSON Mode | Sinh câu hỏi trắc nghiệm 4 lựa chọn song song theo 3 mức độ nhận thức (`Remember`, `Understand`, `Apply`) từ chủ đề và/hoặc file PDF tải lên. |
 | `reminder_bot` | Multi-Armed Bandit (**Thompson Sampling**), Heuristic Scheduling | Sắp xếp độ ưu tiên Assignment; chọn chiến lược nhắc nhở Quiz tối ưu theo thói quen học viên (`Beta(alpha, beta)` qua 5 arms) và đề xuất khung giờ học hợp lý (08:00–22:00). |
@@ -130,7 +130,7 @@ Moodle_VirtualAssistant_BE/
 │   │   ├── config.py                # Quản lý biến môi trường qua Pydantic BaseSettings (.env)
 │   │   └── exception.py             # Định nghĩa AppException, InternalServerError, NotFoundError
 │   └── modules/
-│       ├── analyze_bot/             # Phân tích tiến độ khóa học & học viên
+│       ├── analyze_bot/             # Phân tích đa tín hiệu, ML Risk Predictor & RAG gợi ý tài liệu
 │       ├── chat_bot/                # Điều phối chat (rag_bot, query_bot, talk_bot)
 │       ├── docs_suggest_bot/        # Đề xuất tài liệu ôn tập cho quiz
 │       ├── file_processor/          # Trích xuất PDF, bảng Markdown & lọc trang rác (PyMuPDF)

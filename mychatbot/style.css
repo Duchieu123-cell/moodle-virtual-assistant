@@ -866,6 +866,142 @@
     font-weight: bold;
 }
 
+/* =========================================
+   Analytics Dashboard & ML Risk Cards
+========================================= */
+.analytics-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+}
+
+.analytics-kpi-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+}
+
+.kpi-label {
+    font-size: 0.72rem;
+    color: #64748b;
+}
+
+.kpi-value {
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #1e293b;
+}
+
+.kpi-delta {
+    font-size: 0.72rem;
+    font-weight: 600;
+    margin-left: 4px;
+}
+
+.delta-good {
+    color: #16a34a;
+}
+
+.delta-bad {
+    color: #dc2626;
+}
+
+.analytics-section-card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 0.84rem;
+}
+
+.bottleneck-item,
+.risk-student-item {
+    padding: 6px 0;
+    border-bottom: 1px dashed #e2e8f0;
+}
+
+.bottleneck-item:last-child,
+.risk-student-item:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.risk-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.risk-high {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.risk-medium {
+    background: #fef3c7;
+    color: #b45309;
+}
+
+.risk-low {
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.risk-reasons-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.risk-reason-chip {
+    background: #e2e8f0;
+    color: #334155;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 0.72rem;
+}
+
+.trend-bars {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-around;
+    gap: 6px;
+    height: 82px;
+}
+
+.trend-bar-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+}
+
+.trend-val,
+.trend-date {
+    font-size: 0.68rem;
+    color: #475569;
+}
+
+.trend-bar-track {
+    width: 18px;
+    height: 48px;
+    background: #e2e8f0;
+    border-radius: 4px;
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+}
+
+.trend-bar-fill {
+    width: 100%;
+    background: #3b82f6;
+    border-radius: 4px 4px 0 0;
+}
+
 .quiz-options-panel {
     padding: 0.5rem 1rem;
     background: linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);

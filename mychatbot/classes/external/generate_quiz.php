@@ -40,49 +40,70 @@ class generate_quiz extends external_api {
         ];
 
         // Xử lý file nếu giảng viên có tải lên
+        $tempfile = null;
         if (!empty($filedata) && !empty($filename)) {
+            $safe_filename = clean_param($filename, PARAM_FILE);
+            if (empty($safe_filename)) {
+                $safe_filename = 'uploaded.pdf';
+            }
             // make_request_directory() là hàm chuẩn của Moodle tạo thư mục tạm
             // Thư mục và file trong này sẽ TỰ ĐỘNG BỊ XÓA khi PHP chạy xong
-            $tempdir = make_request_directory(); 
-            $tempfile = $tempdir . '/' . $filename;
-            
-            // Đảm bảo lọc bỏ header của base64 nếu JS lỡ gửi kèm 
+            $tempdir = make_request_directory();
+            $tempfile = $tempdir . '/' . $safe_filename;
+
+            // Đảm bảo lọc bỏ header của base64 nếu JS lỡ gửi kèm
             // (ví dụ: data:application/pdf;base64,JVBERi0...)
             $base64_string = $filedata;
             if (strpos($base64_string, ',') !== false) {
-                $base64_string = explode(',', $base64_string)[1];
+                $base64_string = explode(',', $base64_string, 2)[1];
             }
-            
-            // Tạo file vật lý trên server Moodle
-            file_put_contents($tempfile, base64_decode($base64_string));
-            
-            // Lấy mime type (ví dụ: application/pdf)
-            $mime_type = mime_content_type($tempfile) ?: 'application/octet-stream';
-            
+
+            $decoded = base64_decode($base64_string, true);
+            if ($decoded === false || $decoded === '') {
+                throw new \moodle_exception('Dữ liệu file tải lên không hợp lệ hoặc bị rỗng.');
+            }
+
+            if (file_put_contents($tempfile, $decoded) === false) {
+                throw new \moodle_exception('Không thể lưu file tạm để gửi tới dịch vụ AI.');
+            }
+
+            // Lấy mime type an toàn (chuẩn hóa thành application/pdf nếu đuôi .pdf)
+            $mime_type = 'application/pdf';
+            if (function_exists('mime_content_type')) {
+                $detected_mime = mime_content_type($tempfile);
+                if (!empty($detected_mime)) {
+                    $mime_type = $detected_mime;
+                }
+            }
+            if ($mime_type === 'application/octet-stream' && preg_match('/\.pdf$/i', $safe_filename)) {
+                $mime_type = 'application/pdf';
+            }
+
             // Khởi tạo CURLFile - Đây là class PHP chuẩn để upload file
-            $post_fields['file'] = new \CURLFile($tempfile, $mime_type, $filename);
+            $post_fields['file'] = new \CURLFile($tempfile, $mime_type, $safe_filename);
         }
-        // Kiểm tra quyền hạn (Giảng viên)
-        // $context = \context_course::instance($courseid);
-        // if (!has_capability('moodle/grade:viewall', $context) && !has_capability('moodle/course:update', $context)) {
-        //     throw new \moodle_exception('nopermissions', 'error', '', 'Bạn không có quyền xem chi tiết trong khóa học này');
-        // }
 
         // 3. GỌI API FASTAPI
         $fastapi_url = $base_url . '/generate_quiz';
         $ch = \curl_init();
-        \curl_setopt($ch, CURLOPT_URL, $fastapi_url);
-        \curl_setopt($ch, CURLOPT_POST, 1);
-        // Truyền thẳng mảng $post_fields vào CURLOPT_POSTFIELDS
-        // Khi thấy CURLFile, cURL sẽ tự động set header Content-Type thành multipart/form-data
-        \curl_setopt($ch, CURLOPT_POSTFIELDS, $post_fields);
-        \curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        \curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+        try {
+            \curl_setopt($ch, CURLOPT_URL, $fastapi_url);
+            \curl_setopt($ch, CURLOPT_POST, 1);
+            // Truyền thẳng mảng $post_fields vào CURLOPT_POSTFIELDS
+            // Khi thấy CURLFile, cURL sẽ tự động set header Content-Type thành multipart/form-data
+            \curl_setopt($ch, CURLOPT_POSTFIELDS, $post_fields);
+            \curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            \curl_setopt($ch, CURLOPT_TIMEOUT, 180);
 
-        $response_json = \curl_exec($ch);
-        $httpcode = \curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curl_error = \curl_error($ch);
-        \curl_close($ch);
+            $response_json = \curl_exec($ch);
+            $httpcode = \curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curl_error = \curl_error($ch);
+        } finally {
+            \curl_close($ch);
+            if (!empty($tempfile) && file_exists($tempfile)) {
+                @unlink($tempfile);
+            }
+        }
         if ($curl_error) {
             throw new \moodle_exception('cURL Error: ' . $curl_error);
         }

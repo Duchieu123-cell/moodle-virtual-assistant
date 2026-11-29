@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import uuid
+import weakref
 
 from elasticsearch import AsyncElasticsearch, helpers
 from langchain_classic.retrievers import EnsembleRetriever
@@ -132,6 +133,10 @@ class VectorDatabase:
             index=self._pinecone_index,
             embedding=self.embedding_model,
         )
+        self._pinecone_async_loop: asyncio.AbstractEventLoop | None = None
+        self._pinecone_loop_locks: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Lock
+        ] = weakref.WeakKeyDictionary()
 
         # 2. Khởi tạo Elasticsearch Client
         logger.info("Initializing Elasticsearch client at %s...", ES_URL)
@@ -161,13 +166,73 @@ class VectorDatabase:
             pattern_str = r"(?<!\w)(" + "|".join(map(re.escape, sorted_keys)) + r")(?!\w)"
             self._synonym_pattern = re.compile(pattern_str, re.IGNORECASE)
 
+    async def _ensure_pinecone_async_session(self) -> None:
+        """Giữ async session của PineconeVectorStore mở dùng chung an toàn giữa các coroutine song song."""
+        if not isinstance(self._pinecone_store, PineconeVectorStore):
+            return
+
+        loop = asyncio.get_running_loop()
+        if (
+            self._pinecone_async_loop is loop
+            and self._pinecone_store._async_index_context_open
+            and self._pinecone_store._async_index_ctx_manager is not None
+        ):
+            return
+
+        lock = self._pinecone_loop_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._pinecone_loop_locks[loop] = lock
+
+        async with lock:
+            if (
+                self._pinecone_async_loop is loop
+                and self._pinecone_store._async_index_context_open
+                and self._pinecone_store._async_index_ctx_manager is not None
+            ):
+                return
+
+            if self._pinecone_store._async_index_context_open:
+                self._pinecone_store._async_index_context_open = False
+                self._pinecone_store._async_index_ctx_manager = None
+                if not self._pinecone_store._async_index_provided:
+                    self._pinecone_store._async_index = None
+
+            await self._pinecone_store.__aenter__()
+            self._pinecone_async_loop = loop
+
+    async def startup(self) -> None:
+        """Khởi tạo sớm persistent Pinecone async session khi FastAPI startup."""
+        try:
+            await self._ensure_pinecone_async_session()
+        except Exception as e:
+            logger.warning("Failed to pre-warm Pinecone async store: %s", str(e))
+
     async def close(self):
-        """Đóng kết nối AsyncElasticsearch khi FastAPI shutdown."""
+        """Đóng kết nối AsyncElasticsearch và PineconeVectorStore khi FastAPI shutdown."""
+        if isinstance(self._pinecone_store, PineconeVectorStore):
+            try:
+                running_loop = asyncio.get_running_loop()
+                if (
+                    self._pinecone_store._async_index_context_open
+                    and self._pinecone_async_loop is running_loop
+                ):
+                    await self._pinecone_store.aclose()
+                elif self._pinecone_store._async_index_context_open:
+                    self._pinecone_store._async_index_context_open = False
+                    self._pinecone_store._async_index_ctx_manager = None
+                    if not self._pinecone_store._async_index_provided:
+                        self._pinecone_store._async_index = None
+            except Exception as e:
+                logger.warning("Error closing Pinecone async store: %s", str(e))
+            finally:
+                self._pinecone_async_loop = None
+
         if self.es_client is not None:
             try:
                 await self.es_client.close()
             except Exception as e:
-                logger.warning("Error closing Elasticsearch client: %s", e)
+                logger.warning("Error closing Elasticsearch client: %s", str(e))
 
     def _build_synonym_dict(self, raw_synonyms: list[str]) -> dict[str, list[str]]:
         """
@@ -427,6 +492,7 @@ class VectorDatabase:
             )
 
             # --- BƯỚC 5: UPSERT ĐỒNG THỜI VÀO PINECONE & ELASTICSEARCH ---
+            await self._ensure_pinecone_async_session()
             vector_store = self._get_pinecone_store()
             upsert_tasks = [vector_store.aadd_documents(documents=splits, ids=chunk_ids)]
 
@@ -511,6 +577,7 @@ class VectorDatabase:
             target_course = metadata_filters.get("course_name") if metadata_filters else None
 
             # --- BƯỚC 1: RETRIEVAL (Thu thập ứng viên) ---
+            await self._ensure_pinecone_async_session()
             vector_store = self._get_pinecone_store()
             pinecone_retriever = vector_store.as_retriever(
                 search_kwargs=self._build_pinecone_search_kwargs(
@@ -592,9 +659,10 @@ class VectorDatabase:
                     break
 
             logger.info(
-                "FINISH RERANKING (threshold=%.2f, total_retrieved=%d)",
+                "FINISH RERANKING (threshold=%.2f, total_retrieved=%d) for query: '%s'",
                 threshold,
                 len(final_docs),
+                query
             )
             return final_docs
 
@@ -609,7 +677,7 @@ class VectorDatabaseSingleton:
     @staticmethod
     def get() -> VectorDatabase:
         if VectorDatabaseSingleton._instance is None:
-            logger.info("Khởi tạo VectorDatabase lần đầu tiên...")
+            logger.info("Initializing Vector Database for the first time...")
             VectorDatabaseSingleton._instance = VectorDatabase()
 
         return VectorDatabaseSingleton._instance

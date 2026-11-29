@@ -10,10 +10,10 @@ function local_mychatbot_before_standard_html_head() {
 }
 
 function local_mychatbot_before_footer() {
-    global $PAGE, $CFG, $USER;
+    global $PAGE, $CFG, $USER, $COURSE;
     if (isloggedin() && !isguestuser()) {
 
-        echo   '<div id="chatbot-container" class="col-lg-6 col-md-7 col-12 p-1 no-before no-after d-none">
+        echo   '<div id="chatbot-container" class="col-lg-6 col-md-7 col-12 p-1 no-before no-after d-none" data-courseid="' . (int)$COURSE->id . '">
                     <div id="chatbot-sidebar">
                         <div id="sidebar-empty" class="d-none">
                             <i id="chatbot-lightbulb" class="fa-solid fa-lightbulb text-primary bot-float"></i>
@@ -72,7 +72,7 @@ function local_mychatbot_before_footer() {
                                 </div>
 
                                 <label for="quiz-ai-file" class="quiz-upload-area">
-                                    <input type="file" id="quiz-ai-file" accept=".txt,.pdf,.docx" hidden>
+                                    <input type="file" id="quiz-ai-file" accept=".pdf" hidden>
 
                                     <div class="quiz-upload-icon">
                                         <i class="fa-solid fa-file-arrow-up"></i>

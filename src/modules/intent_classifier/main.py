@@ -104,6 +104,6 @@ class IntentClassifierSingleton():
     @staticmethod
     def get():
         if IntentClassifierSingleton._instance is None:
-            print("Khởi tạo IntentClassifier lần đầu tiên...")
+            print("Initializing IntentClassifier for the first time...")
             IntentClassifierSingleton._instance = IntentClassifier()
         return IntentClassifierSingleton._instance

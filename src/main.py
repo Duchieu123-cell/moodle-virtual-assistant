@@ -20,6 +20,7 @@ from src.modules.vector_database.vector_db import VectorDatabaseSingleton
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await VectorDatabaseSingleton.get().startup()
     yield
     await VectorDatabaseSingleton.get().close()
 

@@ -76,12 +76,18 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             } else {
                 // Các trường hợp khác -> bỏ qua
             }
-            // 3. Kiểm tra xem có bị tràn (overflow) không
+            // 3. Kiểm tra xem có bị tràn (overflow) không (bỏ qua các card tương tác có layout/scroll riêng)
             if (contentBubble && contentBubble.length) {
-                var contentEl = contentBubble[0];
+                var isRichInteractiveCard = contentBubble.hasClass('quiz-preview-bot-message')
+                    || contentBubble.hasClass('analytics-bot-message')
+                    || contentBubble.find('.quiz-preview-container, .analytics-kpi-grid, .chart-message').length > 0;
+                if (isRichInteractiveCard) {
+                    contentBubble.addClass('is-rich-card');
+                } else {
+                    var contentEl = contentBubble[0];
 
-                // Dùng setTimeout để đợi trình duyệt tính toán xong chiều cao
-                setTimeout(function() {
+                    // Dùng setTimeout để đợi trình duyệt tính toán xong chiều cao
+                    setTimeout(function() {
                     // So sánh chiều cao cuộn (tổng) và chiều cao hiển thị (khả dụng)
                     var isOverflowing = contentEl.scrollHeight > contentEl.clientHeight;
                     if (isOverflowing) {
@@ -120,6 +126,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         contentBubble.prepend(expandBtn);
                     }
                 }, 10); // 10ms thường là đủ
+                }
             }
             // 7. Cuộn xuống dưới cùng nếu autoScroll = true
             if (autoScroll) {
@@ -302,6 +309,12 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         // Đánh dấu "active"
         sidebarContent.find('.sidebar-item').removeClass('active');
         element.addClass('active');
+
+        // Trên mobile, đóng sidebar drawer sau khi chọn cuộc trò chuyện
+        if (window.innerWidth < 768 && chatbotContainer && chatbotContainer.hasClass('sidebar-expanded')) {
+            chatbotContainer.removeClass('sidebar-expanded');
+            $('#sidebar-backdrop').addClass('d-none');
+        }
 
         // Hiển thị loading
         showSystemMessage("Đang tải nội dung...", "info");
@@ -1691,6 +1704,440 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         appendMessage(botMessageWrapper, true);
     }
     /**
+     * Nhận diện xem một dòng text thuần có phải là dòng code lập trình hay không
+     * @param {string} line
+     * @param {number} braceDepth
+     * @returns {boolean}
+     */
+    function isLikelyCodeLine(line, braceDepth) {
+        const trimmed = (line || '').trim();
+        if (!trimmed) {
+            return braceDepth > 0;
+        }
+        if (braceDepth > 0) {
+            return true;
+        }
+        if (/^(#|\/\/|\/\*|\*\/)/.test(trimmed)) {
+            return /^#(?:include|define|ifdef|ifndef|endif|pragma)\b|^\/\/|^\/\*/.test(trimmed);
+        }
+        if (/^[{}]+;?$/.test(trimmed)) {
+            return true;
+        }
+        if (
+            /^(?:using\s+namespace|import\s+|from\s+\S+\s+import|package\s+|public\s+|private\s+|protected\s+|class\s+|struct\s+|enum\s+|template\s*<|typedef\s+|def\s+|async\s+def\s+|function\s+|const\s+|let\s+|var\s+|(?:unsigned\s+|long\s+|short\s+|static\s+|inline\s+|virtual\s+)*(?:int|void|float|double|char|bool|string|auto|size_t)\b|std::|cout\s*<<|cin\s*>>|printf\s*\(|scanf\s*\(|return\b|for\s*\(|while\s*\(|if\s*\(|else\b|switch\s*\(|case\s+.+:|SELECT\s+|INSERT\s+|UPDATE\s+|DELETE\s+)/.test(trimmed)
+        ) {
+            return true;
+        }
+        if (/^\s{2,}|\t/.test(line) && /[;{}()=<>]|<<|>>|->|::/.test(trimmed)) {
+            return true;
+        }
+        if (/[{;]$/.test(trimmed) && /[()=<>[\]:]|->|::|\+\+|--|\*=|\+=|-=/.test(trimmed)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Đếm độ chênh lệch dấu ngoặc nhọn { } trên một dòng code
+     * @param {string} line
+     * @returns {number}
+     */
+    function countBraceDelta(line) {
+        const opens = (line.match(/\{/g) || []).length;
+        const closes = (line.match(/\}/g) || []).length;
+        return opens - closes;
+    }
+
+    /**
+     * Format một dòng văn xuôi (escape HTML, giữ inline code `...` và **bold**)
+     * @param {string} text
+     * @returns {string}
+     */
+    function formatInlineQuizText(text) {
+        let escaped = escapeHtml(text);
+        escaped = escaped.replace(/`([^`\n]+)`/g, '<code class="quiz-inline-code">$1</code>');
+        escaped = escaped.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+        return escaped;
+    }
+
+    /**
+     * Render một khối code HTML có thanh tiêu đề ngôn ngữ và nút copy
+     * @param {string} codeText
+     * @param {string} langLabel
+     * @returns {string}
+     */
+    function renderQuizCodeBlock(codeText, langLabel) {
+        const label = (langLabel || 'CODE').toUpperCase();
+        const cleanedCode = (codeText || '').replace(/^\n+|\n+$/g, '');
+        return `
+            <div class="quiz-code-wrapper">
+                <div class="quiz-code-header">
+                    <span class="quiz-code-lang">${escapeHtml(label)}</span>
+                    <button type="button" class="quiz-code-copy-btn" title="Sao chép đoạn mã">
+                        <i class="fa-regular fa-copy"></i> Sao chép
+                    </button>
+                </div>
+                <pre class="quiz-code-block"><code>${escapeHtml(cleanedCode)}</code></pre>
+            </div>
+        `;
+    }
+
+    /**
+     * Chuyển đổi đoạn text thuần (không bọc backticks) thành HTML tách bạch văn xuôi & code block
+     * @param {string} segment
+     * @returns {string}
+     */
+    function renderPlainQuizSegment(segment) {
+        if (!segment) {
+            return '';
+        }
+        const lines = segment.split('\n');
+        const htmlParts = [];
+        let proseBuffer = [];
+        let codeBuffer = [];
+        let braceDepth = 0;
+
+        const flushProse = function() {
+            if (!proseBuffer.length) {
+                return;
+            }
+            const linesHtml = proseBuffer
+                .map(line => line.trim())
+                .filter(Boolean)
+                .map(line => `<p class="quiz-prose-line">${formatInlineQuizText(line)}</p>`);
+            if (linesHtml.length) {
+                htmlParts.push(linesHtml.join(''));
+            }
+            proseBuffer = [];
+        };
+
+        const flushCode = function() {
+            if (!codeBuffer.length) {
+                return;
+            }
+            htmlParts.push(renderQuizCodeBlock(codeBuffer.join('\n'), 'CODE'));
+            codeBuffer = [];
+            braceDepth = 0;
+        };
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const trimmed = line.trim();
+
+            if (!trimmed && codeBuffer.length > 0 && braceDepth === 0) {
+                // Nếu dòng kế tiếp cũng là code thì giữ dòng trống trong cùng code block
+                let j = i + 1;
+                while (j < lines.length && !lines[j].trim()) {
+                    j++;
+                }
+                if (j < lines.length && isLikelyCodeLine(lines[j], 0)) {
+                    codeBuffer.push('');
+                    continue;
+                }
+                flushCode();
+                continue;
+            }
+
+            if (isLikelyCodeLine(line, braceDepth)) {
+                flushProse();
+                codeBuffer.push(line);
+                braceDepth = Math.max(0, braceDepth + countBraceDelta(line));
+            } else {
+                flushCode();
+                if (trimmed) {
+                    proseBuffer.push(line);
+                }
+            }
+        }
+
+        flushCode();
+        flushProse();
+        return htmlParts.join('');
+    }
+
+    /**
+     * Định dạng thông minh nội dung câu hỏi/đáp án/giải thích Quiz (hỗ trợ cả fenced & unfenced code + xuống dòng)
+     * @param {string} rawText
+     * @returns {string}
+     */
+    function formatQuizRichText(rawText) {
+        if (rawText === null || rawText === undefined) {
+            return '';
+        }
+        const normalized = String(rawText).replace(/\r\n?/g, '\n').trim();
+        if (!normalized) {
+            return '';
+        }
+
+        const fenceRegex = /```([a-zA-Z0-9_+#.-]*)\n?([\s\S]*?)```/g;
+        const chunks = [];
+        let lastIdx = 0;
+        let match;
+
+        while ((match = fenceRegex.exec(normalized)) !== null) {
+            if (match.index > lastIdx) {
+                chunks.push(renderPlainQuizSegment(normalized.slice(lastIdx, match.index)));
+            }
+            chunks.push(renderQuizCodeBlock(match[2], match[1] || 'CODE'));
+            lastIdx = fenceRegex.lastIndex;
+        }
+        if (lastIdx < normalized.length) {
+            chunks.push(renderPlainQuizSegment(normalized.slice(lastIdx)));
+        }
+
+        return chunks.join('');
+    }
+
+    /**
+     * Render chung giao diện Quiz Preview hiện đại cho cả lịch sử tạo quiz và quiz mới tạo
+     * @param {Object} opts
+     * @param {Array} opts.questions
+     * @param {number} opts.requestId
+     * @param {boolean} opts.isSaved
+     * @param {string} opts.savedCourse
+     * @param {number} opts.timeSaved
+     * @param {boolean} opts.isHistory
+     */
+    function renderQuizPreviewCard(opts) {
+        const questions = opts.questions || [];
+        const requestId = opts.requestId;
+        const isSaved = Boolean(opts.isSaved);
+        const isHistory = Boolean(opts.isHistory);
+
+        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
+        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
+        const botMessageContent = $('<div>').addClass('bot-message quiz-preview-bot-message');
+
+        const indexedQuestions = questions.map((q, origIndex) => ({ q, origIndex }));
+        const levelGroups = [
+            {
+                key: 'easy',
+                label: 'Dễ • Ghi nhớ',
+                badgeClass: 'quiz-level-easy',
+                items: indexedQuestions.filter(item => item.q.level === 'easy')
+            },
+            {
+                key: 'medium',
+                label: 'Trung bình • Thông hiểu',
+                badgeClass: 'quiz-level-medium',
+                items: indexedQuestions.filter(item => item.q.level === 'medium')
+            },
+            {
+                key: 'hard',
+                label: 'Khó • Vận dụng',
+                badgeClass: 'quiz-level-hard',
+                items: indexedQuestions.filter(item => item.q.level === 'hard')
+            },
+            {
+                key: 'other',
+                label: 'Khác',
+                badgeClass: 'quiz-level-other',
+                items: indexedQuestions.filter(
+                    item => item.q.level !== 'easy' && item.q.level !== 'medium' && item.q.level !== 'hard'
+                )
+            }
+        ];
+
+        const activeGroups = levelGroups.filter(g => g.items.length > 0);
+        const titleText = isHistory
+            ? `Bộ ${questions.length} câu hỏi`
+            : `AI đã soạn xong ${questions.length} câu hỏi!`;
+
+        let subtitleHtml = '';
+        if (isSaved) {
+            subtitleHtml = `
+                <div class="quiz-preview-subtitle is-saved">
+                    <i class="fa-solid fa-circle-check"></i>
+                    <span>Đã lưu vào <strong>${escapeHtml(opts.savedCourse || '')}</strong> • ${escapeHtml(formatTimestamp(opts.timeSaved))}</span>
+                </div>
+            `;
+        } else {
+            const hintText = isHistory
+                ? 'Chọn các câu hỏi muốn lưu và nhấn "Lưu" khi đang ở trang khóa học cụ thể:'
+                : 'Chọn các câu hỏi muốn lưu vào ngân hàng câu hỏi của khóa học:';
+            subtitleHtml = `
+                <div class="quiz-preview-subtitle">
+                    <span>${hintText}</span>
+                    <button type="button" class="quiz-select-all-btn" data-all-selected="true">Bỏ chọn tất cả</button>
+                </div>
+            `;
+        }
+
+        const levelBadgesHtml = activeGroups
+            .map(g => `<span class="quiz-summary-chip ${g.badgeClass}">${escapeHtml(g.label.split('•')[0].trim())}: ${g.items.length}</span>`)
+            .join('');
+
+        let previewHtml = `
+            <div class="quiz-preview-container">
+                <div class="quiz-preview-header">
+                    <div class="quiz-preview-title-row">
+                        <span class="quiz-preview-title">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> ${escapeHtml(titleText)}
+                        </span>
+                        <div class="quiz-level-badges">${levelBadgesHtml}</div>
+                    </div>
+                    ${subtitleHtml}
+                </div>
+                <div class="quiz-preview-list">
+        `;
+
+        const optionLetters = ['A', 'B', 'C', 'D'];
+        let displayNumber = 0;
+
+        activeGroups.forEach((group) => {
+            previewHtml += `
+                <div class="quiz-level-header ${group.badgeClass}">
+                    <span>${escapeHtml(group.label)}</span>
+                    <span class="quiz-level-count">${group.items.length} câu</span>
+                </div>
+            `;
+
+            group.items.forEach(({ q, origIndex }) => {
+                displayNumber++;
+                const isChecked = !(isSaved && Number(q.saved) === 0);
+                const checkedAttr = isChecked ? 'checked' : '';
+                const selectedClass = isChecked ? 'is-selected' : '';
+                const disabledAttr = isSaved ? 'disabled' : '';
+
+                let optionsHtml = '';
+                (q.options || []).forEach((opt, optIndex) => {
+                    const isCorrect = (optIndex === Number(q.correct_answer_index));
+                    const letter = optionLetters[optIndex] || String(optIndex + 1);
+                    const correctClass = isCorrect ? 'is-correct' : '';
+                    const checkIcon = isCorrect
+                        ? '<span class="quiz-option-check" title="Đáp án đúng"><i class="fa-solid fa-check"></i></span>'
+                        : '';
+                    optionsHtml += `
+                        <div class="quiz-option-item ${correctClass}">
+                            <span class="quiz-option-letter">${letter}</span>
+                            <div class="quiz-option-content">${formatQuizRichText(opt)}</div>
+                            ${checkIcon}
+                        </div>
+                    `;
+                });
+
+                const explanationHtml = q.explanation
+                    ? `
+                        <div class="quiz-explanation-box">
+                            <div class="quiz-explanation-label">
+                                <i class="fa-solid fa-lightbulb"></i> Giải thích
+                            </div>
+                            <div class="quiz-explanation-content">${formatQuizRichText(q.explanation)}</div>
+                        </div>
+                    `
+                    : '';
+
+                previewHtml += `
+                    <div class="quiz-question-card ${selectedClass}">
+                        <div class="quiz-question-card-header">
+                            <span class="quiz-question-badge">Câu ${displayNumber}</span>
+                            <label class="quiz-question-check-label">
+                                <input type="checkbox" class="quiz-question-checkbox" ${checkedAttr} ${disabledAttr} data-index="${origIndex}">
+                                <span>Chọn câu này</span>
+                            </label>
+                        </div>
+                        <div class="quiz-question-body">
+                            ${formatQuizRichText(q.question_text)}
+                        </div>
+                        <div class="quiz-options-list">
+                            ${optionsHtml}
+                        </div>
+                        ${explanationHtml}
+                    </div>
+                `;
+            });
+        });
+
+        previewHtml += `</div>`;
+
+        if (isSaved) {
+            const savedCount = questions.filter(q => Number(q.saved) === 1).length;
+            previewHtml += `
+                <button class="btn btn-secondary btn-sm w-100 mt-2 btn-save-quiz-to-moodle" disabled>
+                    <i class="fa-solid fa-circle-check"></i> Đã lưu ${savedCount}/${questions.length} câu hỏi
+                </button>
+            `;
+        } else {
+            previewHtml += `
+                <button class="btn btn-success btn-sm w-100 mt-2 btn-save-quiz-to-moodle">
+                    <i class="fa-solid fa-floppy-disk"></i> Lưu <span class="selected-count">${questions.length}</span> câu hỏi đã chọn
+                </button>
+            `;
+        }
+
+        previewHtml += `</div>`;
+
+        botMessageContent.html(previewHtml);
+        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
+        appendMessage(botMessageWrapper, true);
+
+        // Sao chép đoạn mã trong thẻ câu hỏi
+        botMessageContent.find('.quiz-code-copy-btn').off('click').on('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = $(this);
+            const codeText = btn.closest('.quiz-code-wrapper').find('code').text();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(codeText).then(() => {
+                    btn.html('<i class="fa-solid fa-check"></i> Đã chép');
+                    setTimeout(() => {
+                        btn.html('<i class="fa-regular fa-copy"></i> Sao chép');
+                    }, 1500);
+                });
+            }
+        });
+
+        if (isSaved) {
+            return;
+        }
+
+        const saveBtn = botMessageContent.find('.btn-save-quiz-to-moodle');
+        const checkboxes = botMessageContent.find('.quiz-question-checkbox');
+        const countDisplay = saveBtn.find('.selected-count');
+        const selectAllBtn = botMessageContent.find('.quiz-select-all-btn');
+
+        const syncSelectionUi = function() {
+            const checkedCount = checkboxes.filter(':checked').length;
+            countDisplay.text(checkedCount);
+
+            checkboxes.each(function() {
+                $(this).closest('.quiz-question-card').toggleClass('is-selected', $(this).is(':checked'));
+            });
+
+            const allSelected = checkedCount === checkboxes.length && checkboxes.length > 0;
+            selectAllBtn
+                .attr('data-all-selected', allSelected ? 'true' : 'false')
+                .text(allSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả');
+
+            if (checkedCount > 0) {
+                saveBtn.prop('disabled', false).removeClass('btn-secondary').addClass('btn-success');
+            } else {
+                saveBtn.prop('disabled', true).removeClass('btn-success').addClass('btn-secondary');
+            }
+        };
+
+        checkboxes.off('change').on('change', syncSelectionUi);
+
+        selectAllBtn.off('click').on('click', function(e) {
+            e.preventDefault();
+            const shouldSelectAll = $(this).attr('data-all-selected') !== 'true';
+            checkboxes.prop('checked', shouldSelectAll);
+            syncSelectionUi();
+        });
+
+        saveBtn.off('click').on('click', function() {
+            const selectedQuestions = [];
+            checkboxes.filter(':checked').each(function() {
+                const origIdx = Number($(this).attr('data-index'));
+                if (!Number.isNaN(origIdx) && questions[origIdx]) {
+                    selectedQuestions.push(questions[origIdx]);
+                }
+            });
+            executeSaveQuizAction(selectedQuestions, requestId, saveBtn, checkboxes);
+        });
+    }
+
+    /**
      * Hiên thị lại tất cả các yêu cầu tạo quiz đã có trong lịch sử
      * Yêu cầu nào có saved = 0, thì cho phép người dùng chọn câu hỏi và nhấn saveBtn để lưu vào ngân hàng câu hỏi
      * Yêu cầu nào có saved = 1 thì hiển thị dưới dạng đã được lưu (disabled checkbox và nút saveBtn)
@@ -1702,192 +2149,14 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
             showUserMessage(current_req.userrequest, current_req.timecreated, true);
 
-            const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
-            const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
-            const botMessageContent = $('<div>').addClass('bot-message');
-
-            let questions = current_req.questions;
-            let previewHtml = `
-                <h6 class="mb-3 border-bottom pb-2 text-success">
-                    <i class="fa fa-check-circle"></i> Bộ ${questions.length} câu hỏi
-                </h6>
-            `;
-            if (current_req.saved == 1) {
-                previewHtml += `
-                    <p class="small text-muted mb-2">
-                        <i class="fa fa-check text-success"></i>
-                        Đã lưu vào "${current_req.saved_in_course}" - ${formatTimestamp(current_req.timesaved)}.
-                    </p>
-                `;
-            } else {
-                previewHtml += `
-                    <p class="small text-muted mb-2">
-                        Ở trang khóa học cụ thể, chọn các câu hỏi muốn lưu, nhấn "Lưu" để thêm vào ngân hàng câu hỏi của khóa học đó
-                    </p>
-                `;
-            }
-            previewHtml += `<div class="quiz-preview-list" style="max-height: 300px; overflow-y: auto; font-size: 0.85rem;">`;
-
-            // Bây giờ, mỗi question sẽ có thêm độ khó (level) là easy/medium/hard,
-            // nên cần lọc nhóm câu hỏi theo độ khó trước khi render
-            let easyQuestions = questions.filter(q => q.level === 'easy');
-            let mediumQuestions = questions.filter(q => q.level === 'medium');
-            let hardQuestions = questions.filter(q => q.level === 'hard');
-            // Lặp qua từng câu hỏi để render
-            let index = 0; // Biến index dùng chung để đánh số câu hỏi liên tục giữa các độ khó
-            // Đầu tiên render câu hỏi dễ, sau đó đến trung bình và khó, nhưng index vẫn tăng liên tục để đánh số câu hỏi
-            // Thêm tiêu đề từng độ khó trước khi render câu hỏi của độ khó đó
-            if (easyQuestions.length > 0) {
-                previewHtml += `<div class="my-2 text-success"><strong>Dễ (Ghi nhớ):</strong></div>`;
-                easyQuestions.forEach((q) => {
-                    let checkedFlag = 'checked'; // Mặc định checked
-                    if (current_req.saved == 1 && q.saved == 0) {
-                        checkedFlag = ''; // Nếu yêu cầu đã lưu nhưng câu hỏi này chưa được lưu, thì không checked
-                    }
-                    previewHtml += `
-                        <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                            <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" ${checkedFlag} data-index="${index}">
-                            <div class="flex-grow-1">
-                                <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                                <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                    `;
-
-                    q.options.forEach((opt, optIndex) => {
-                        let isCorrect = (optIndex === q.correct_answer_index);
-                        let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                        let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                        previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                    });
-
-                    previewHtml += `
-                                </ul>
-                                <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                            </div>
-                        </div>
-                    `;
-                    index++;
-                });
-            }
-            if (mediumQuestions.length > 0) {
-                previewHtml += `<div class="my-2 text-primary"><strong>Trung bình (Thông hiểu):</strong></div>`;
-                mediumQuestions.forEach((q) => {
-                    let checkedFlag = 'checked'; // Mặc định checked
-                    if (current_req.saved == 1 && q.saved == 0) {
-                        checkedFlag = ''; // Nếu yêu cầu đã lưu nhưng câu hỏi này chưa được lưu, thì không checked
-                    }
-                    previewHtml += `
-                        <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                            <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" ${checkedFlag} data-index="${index}">
-                            <div class="flex-grow-1">
-                                <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                                <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                    `;
-
-                    q.options.forEach((opt, optIndex) => {
-                        let isCorrect = (optIndex === q.correct_answer_index);
-                        let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                        let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                        previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                    });
-
-                    previewHtml += `
-                                </ul>
-                                <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                            </div>
-                        </div>
-                    `;
-                    index++;
-                });
-            }
-            if (hardQuestions.length > 0) {
-                previewHtml += `<div class="my-2 text-warning"><strong>Khó (Vận dụng):</strong></div>`;
-                hardQuestions.forEach((q) => {
-                    let checkedFlag = 'checked'; // Mặc định checked
-                    if (current_req.saved == 1 && q.saved == 0) {
-                        checkedFlag = ''; // Nếu yêu cầu đã lưu nhưng câu hỏi này chưa được lưu, thì không checked
-                    }
-                    previewHtml += `
-                        <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                            <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" ${checkedFlag} data-index="${index}">
-                            <div class="flex-grow-1">
-                                <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                                <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                    `;
-
-                    q.options.forEach((opt, optIndex) => {
-                        let isCorrect = (optIndex === q.correct_answer_index);
-                        let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                        let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                        previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                    });
-
-                    previewHtml += `
-                                </ul>
-                                <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                            </div>
-                        </div>
-                    `;
-                    index++;
-                });
-            }
-            previewHtml += `</div>`;
-
-            // Nút Lưu (kiểm tra current_req.saved)
-            if (current_req.saved == 1) {
-                // Vì đã lưu, disabled saveBtn và hiện số câu hỏi được lưu
-                let text = `Đã chọn ${questions.filter(q => q.saved === 1).length}/${questions.length} câu hỏi`;
-                previewHtml += `
-                    <button class="btn btn-success btn-sm w-100 mt-2 btn-save-quiz-to-moodle disabled">
-                        <i class="fa fa-save"></i> ${text}
-                    </button>
-                `;
-                botMessageContent.html(previewHtml);
-                botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-                appendMessage(botMessageWrapper, true);
-
-                // --- Vì đã lưu rồi, disabled tất cả checkbox ---
-                let checkboxes = botMessageContent.find('.quiz-question-checkbox');
-                checkboxes.prop('disabled', true);
-            } else {
-                previewHtml += `
-                    <button class="btn btn-success btn-sm w-100 mt-2 btn-save-quiz-to-moodle">
-                        <i class="fa fa-save"></i> Lưu <span class="selected-count">${questions.length}</span> câu hỏi đã chọn
-                    </button>
-                `;
-                botMessageContent.html(previewHtml);
-                botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-                appendMessage(botMessageWrapper, true);
-                // --- LOGIC XỬ LÝ CHỌN CÂU HỎI ---
-                const saveBtn = botMessageContent.find('.btn-save-quiz-to-moodle');
-                const checkboxes = botMessageContent.find('.quiz-question-checkbox');
-                const countDisplay = saveBtn.find('.selected-count');
-
-                // Lắng nghe sự kiện thay đổi trên các checkbox
-                checkboxes.off('change').on('change', function() {
-                    let checkedCount = checkboxes.filter(':checked').length;
-                    // Cập nhật số lượng hiển thị trên nút
-                    countDisplay.text(checkedCount);
-                    // Bật/Tắt nút Lưu: Chỉ cho phép click nếu có ít nhất 1 câu được chọn
-                    if (checkedCount > 0) {
-                        saveBtn.prop('disabled', false);
-                        saveBtn.removeClass('btn-secondary').addClass('btn-success');
-                    } else {
-                        saveBtn.prop('disabled', true);
-                        saveBtn.removeClass('btn-success').addClass('btn-secondary');
-                    }
-                });
-
-                // Gắn sự kiện click cho nút "Lưu vào ngân hàng câu hỏi"
-                saveBtn.off('click').on('click', function() {
-                    // Lọc ra danh sách câu hỏi thực sự được chọn
-                    let selectedQuestions = [];
-                    checkboxes.filter(':checked').each(function() {
-                        let index = $(this).data('index');
-                        selectedQuestions.push(questions[index]);
-                    });
-                    executeSaveQuizAction(selectedQuestions, current_req.request_id, saveBtn, checkboxes);
-                });
-            }
+            renderQuizPreviewCard({
+                questions: current_req.questions || [],
+                requestId: current_req.request_id,
+                isSaved: Number(current_req.saved) === 1,
+                savedCourse: current_req.saved_in_course,
+                timeSaved: current_req.timesaved,
+                isHistory: true
+            });
         }
     }
     /**
@@ -2249,149 +2518,13 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             return;
         }
 
-        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
-        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
-        const botMessageContent = $('<div>').addClass('bot-message');
-
-        let previewHtml = `
-            <h6 class="mb-3 border-bottom pb-2 text-success">
-                <i class="fa fa-check-circle"></i> AI đã soạn xong ${questions.length} câu hỏi!
-            </h6>
-        `;
-        previewHtml += `<p class="small text-muted mb-2">Vui lòng chọn các câu hỏi bạn muốn lưu:</p>`;
-        previewHtml += `<div class="quiz-preview-list" style="max-height: 300px; overflow-y: auto; font-size: 0.85rem;">`;
-
-        // Bây giờ, mỗi question sẽ có thêm độ khó (level) là easy/medium/hard,
-        // nên cần lọc nhóm câu hỏi theo độ khó trước khi render
-        let easyQuestions = questions.filter(q => q.level == 'easy');
-        let mediumQuestions = questions.filter(q => q.level == 'medium');
-        let hardQuestions = questions.filter(q => q.level == 'hard');
-        // Lặp qua từng câu hỏi để render
-        let index = 0; // Biến index dùng chung để đánh số câu hỏi liên tục giữa các độ khó
-        // Đầu tiên render câu hỏi dễ, sau đó đến trung bình và khó, nhưng index vẫn tăng liên tục để đánh số câu hỏi
-        // Thêm tiêu đề từng độ khó trước khi render câu hỏi của độ khó đó
-        if (easyQuestions.length > 0) {
-            previewHtml += `<div class="my-2 text-success"><strong>Dễ (Ghi nhớ):</strong></div>`;
-            easyQuestions.forEach((q) => {
-                previewHtml += `
-                    <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                        <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" checked data-index="${index}">
-                        <div class="flex-grow-1">
-                            <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                            <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                `;
-                q.options.forEach((opt, optIndex) => {
-                    let isCorrect = (optIndex === q.correct_answer_index);
-                    let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                    let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                    previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                });
-
-                previewHtml += `
-                            </ul>
-                            <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                        </div>
-                    </div>
-                `;
-                index++;
-            });
-        }
-        if (mediumQuestions.length > 0) {
-            previewHtml += `<div class="my-2 text-primary"><strong>Trung bình (Thông hiểu):</strong></div>`;
-            mediumQuestions.forEach((q) => {
-                previewHtml += `
-                    <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                        <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" checked data-index="${index}">
-                        <div class="flex-grow-1">
-                            <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                            <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                `;
-
-                q.options.forEach((opt, optIndex) => {
-                    let isCorrect = (optIndex === q.correct_answer_index);
-                    let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                    let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                    previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                });
-
-                previewHtml += `
-                            </ul>
-                            <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                        </div>
-                    </div>
-                `;
-                index++;
-            });
-        }
-        if (hardQuestions.length > 0) {
-            previewHtml += `<div class="my-2 text-warning"><strong>Khó (Vận dụng):</strong></div>`;
-            hardQuestions.forEach((q) => {
-                previewHtml += `
-                    <div class="p-2 mb-2 border rounded bg-white d-flex align-items-start question-preview-item">
-                        <input type="checkbox" class="mt-1 mr-2 quiz-question-checkbox" checked data-index="${index}">
-                        <div class="flex-grow-1">
-                            <strong>Câu ${index + 1}: ${q.question_text}</strong>
-                            <ul class="pl-3 mb-1 mt-1" style="list-style-type: lower-alpha;">
-                `;
-
-                q.options.forEach((opt, optIndex) => {
-                    let isCorrect = (optIndex === q.correct_answer_index);
-                    let textStyle = isCorrect ? 'color: green; font-weight: bold;' : '';
-                    let checkMark = isCorrect ? ' <i class="fa fa-check text-success"></i>' : '';
-                    previewHtml += `<li style="${textStyle}">${opt}${checkMark}</li>`;
-                });
-
-                previewHtml += `
-                            </ul>
-                            <div class="text-muted small"><em>Giải thích: ${q.explanation}</em></div>
-                        </div>
-                    </div>
-                `;
-                index++;
-            });
-        }
-        previewHtml += `</div>`;
-
-        // Nút Lưu (Ban đầu ở trạng thái enabled vì mặc định là chọn tất cả)
-        previewHtml += `
-            <button class="btn btn-success btn-sm w-100 mt-2 btn-save-quiz-to-moodle">
-                <i class="fa fa-save"></i> Lưu <span class="selected-count">${questions.length}</span> câu đã chọn
-            </button>
-        `;
-
-        botMessageContent.html(previewHtml);
-        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-        appendMessage(botMessageWrapper, true);
-
-        // --- LOGIC XỬ LÝ CHỌN CÂU HỎI ---
-        const saveBtn = botMessageContent.find('.btn-save-quiz-to-moodle');
-        const checkboxes = botMessageContent.find('.quiz-question-checkbox');
-        const countDisplay = saveBtn.find('.selected-count');
-
-        // Lắng nghe sự kiện thay đổi trên các checkbox
-        checkboxes.off('change').on('change', function() {
-            let checkedCount = checkboxes.filter(':checked').length;
-            // Cập nhật số lượng hiển thị trên nút
-            countDisplay.text(checkedCount);
-            // Bật/Tắt nút Lưu: Chỉ cho phép click nếu có ít nhất 1 câu được chọn
-            if (checkedCount > 0) {
-                saveBtn.prop('disabled', false);
-                saveBtn.removeClass('btn-secondary').addClass('btn-success');
-            } else {
-                saveBtn.prop('disabled', true);
-                saveBtn.removeClass('btn-success').addClass('btn-secondary');
-            }
-        });
-
-        // Gắn sự kiện click cho nút "Lưu vào ngân hàng câu hỏi"
-        saveBtn.off('click').on('click', function() {
-            // Lọc ra danh sách câu hỏi thực sự được chọn
-            let selectedQuestions = [];
-            checkboxes.filter(':checked').each(function() {
-                let index = $(this).data('index');
-                selectedQuestions.push(questions[index]);
-            });
-            executeSaveQuizAction(selectedQuestions, request_id, saveBtn, checkboxes);
+        renderQuizPreviewCard({
+            questions: questions,
+            requestId: request_id,
+            isSaved: false,
+            savedCourse: '',
+            timeSaved: 0,
+            isHistory: false
         });
     }
     /**
@@ -2527,6 +2660,13 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             }
 
             // Thêm event listener cho nút toggle sidebar
+            const closeSidebarDrawer = function() {
+                sidebarEmpty.addClass('d-none');
+                sidebarContent.addClass('d-none');
+                chatbotContainer.removeClass('sidebar-expanded');
+                $('#sidebar-backdrop').addClass('d-none');
+            };
+
             sidebarToggleBtn.off('click').on('click', function(e) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2539,11 +2679,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 }
 
                 if (chatbotContainer.hasClass('sidebar-expanded')) {
-                    sidebarEmpty.addClass('d-none');
-                    sidebarContent.addClass('d-none');
-                    chatbotContainer.removeClass('sidebar-expanded');
+                    closeSidebarDrawer();
                 } else {
                     chatbotContainer.addClass('sidebar-expanded');
+                    $('#sidebar-backdrop').removeClass('d-none');
                     // Kiểm tra có cuộc hội thoại nào không
                     if (NoConversation) {
                         sidebarEmpty.removeClass('d-none');
@@ -2553,6 +2692,12 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         sidebarContent.removeClass('d-none');
                     }
                 }
+            });
+
+            $('#sidebar-mobile-close, #sidebar-backdrop').off('click').on('click', function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                closeSidebarDrawer();
             });
 
             // Thêm event listeners cho các mục trong menu
@@ -2578,6 +2723,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             break;
                     }
                     chatActionsMenu.addClass('d-none'); // Đóng menu
+                    if (window.innerWidth < 768 && chatbotContainer.hasClass('sidebar-expanded')) {
+                        closeSidebarDrawer();
+                    }
                 });
             }
 

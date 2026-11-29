@@ -60,9 +60,9 @@ class save_quiz_questions extends external_api {
                 $question->name = 'Câu hỏi được tạo: ' . time();
             }
 
-            // Nội dung chính và giải thích
-            $question->questiontext = array('text' => $qdata['question_text'], 'format' => FORMAT_HTML);
-            $question->generalfeedback = array('text' => $qdata['explanation'] ?? '', 'format' => FORMAT_HTML);
+            // Nội dung chính và giải thích (escape HTML và giữ định dạng code/xuống dòng cho FORMAT_HTML)
+            $question->questiontext = array('text' => self::format_html_for_question_bank($qdata['question_text']), 'format' => FORMAT_HTML);
+            $question->generalfeedback = array('text' => self::format_html_for_question_bank($qdata['explanation'] ?? ''), 'format' => FORMAT_HTML);
             
             // Các cài đặt mặc định cho câu hỏi trắc nghiệm
             $question->defaultmark = 1;
@@ -84,7 +84,7 @@ class save_quiz_questions extends external_api {
             $question->feedback = array();
 
             foreach ($qdata['options'] as $idx => $optText) {
-                $question->answer[] = array('text' => $optText, 'format' => FORMAT_HTML);
+                $question->answer[] = array('text' => self::format_html_for_question_bank($optText), 'format' => FORMAT_HTML);
                 // Nếu index hiện tại khớp với correct_answer_index do AI sinh ra thì cho 1.0 điểm
                 $question->fraction[] = ($idx == $qdata['correct_answer_index']) ? 1.0 : 0.0;
                 $question->feedback[] = array('text' => '', 'format' => FORMAT_HTML);
@@ -122,6 +122,36 @@ class save_quiz_questions extends external_api {
             'status'  => 'success',
             'message' => "Tuyệt vời! Đã lưu thành công {$saved_count} câu hỏi vào ngân hàng câu hỏi."
         ];
+    }
+
+    /**
+     * Escape HTML an toàn và giữ nguyên xuống dòng / block code khi lưu vào Moodle Question Bank (FORMAT_HTML).
+     */
+    private static function format_html_for_question_bank($text) {
+        if ($text === null || $text === '') {
+            return '';
+        }
+        $normalized = str_replace(["\r\n", "\r"], "\n", (string)$text);
+        $parts = [];
+        $offset = 0;
+        if (preg_match_all('/```[a-zA-Z0-9_+#.-]*\n?([\s\S]*?)```/', $normalized, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $i => $fullmatch) {
+                $pos = $fullmatch[1];
+                if ($pos > $offset) {
+                    $prose = htmlspecialchars(substr($normalized, $offset, $pos - $offset), ENT_QUOTES, 'UTF-8');
+                    $parts[] = nl2br($prose, false);
+                }
+                $code = htmlspecialchars(trim($matches[1][$i][0], "\n"), ENT_QUOTES, 'UTF-8');
+                $parts[] = '<pre style="background:#f8fafc;border:1px solid #e2e8f0;padding:8px 10px;border-radius:6px;overflow-x:auto;"><code>'
+                    . $code . '</code></pre>';
+                $offset = $pos + strlen($fullmatch[0]);
+            }
+        }
+        if ($offset < strlen($normalized)) {
+            $tail = htmlspecialchars(substr($normalized, $offset), ENT_QUOTES, 'UTF-8');
+            $parts[] = nl2br($tail, false);
+        }
+        return implode('', $parts);
     }
 
     public static function execute_returns() {

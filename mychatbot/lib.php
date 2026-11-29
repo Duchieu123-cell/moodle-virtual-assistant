@@ -13,8 +13,17 @@ function local_mychatbot_before_footer() {
     global $PAGE, $CFG, $USER, $COURSE;
     if (isloggedin() && !isguestuser()) {
 
-        echo   '<div id="chatbot-container" class="col-lg-6 col-md-7 col-12 p-1 no-before no-after d-none" data-courseid="' . (int)$COURSE->id . '">
+        echo   '<div id="chatbot-container" class="no-before no-after d-none" data-courseid="' . (int)$COURSE->id . '">
+                    <div id="sidebar-backdrop" class="d-none"></div>
                     <div id="chatbot-sidebar">
+                        <div class="sidebar-header">
+                            <span class="sidebar-header-title">
+                                <i class="fa-solid fa-clock-rotate-left"></i> Lịch sử trò chuyện
+                            </span>
+                            <button type="button" id="sidebar-mobile-close" class="btn btn-icon-circle" title="Đóng lịch sử">
+                                <i class="fa-solid fa-xmark"></i>
+                            </button>
+                        </div>
                         <div id="sidebar-empty" class="d-none">
                             <i id="chatbot-lightbulb" class="fa-solid fa-lightbulb text-primary bot-float"></i>
                             <p class="mb-2 font-weight-bold text-secondary small">
@@ -31,16 +40,22 @@ function local_mychatbot_before_footer() {
                     </div>
 
                     <div id="chat-main-content" class="d-flex flex-column">
-                        <div id="chat-header" class="row align-items-center m-0 py-1">
-                            <div class="col-3">
-                                <button id="sidebar-toggle-btn" class="btn btn-icon-circle" title="Toggle sidebar">
+                        <div id="chat-header">
+                            <div class="chat-header-side">
+                                <button id="sidebar-toggle-btn" class="btn btn-icon-circle" title="Lịch sử trò chuyện">
                                     <i class="icon fa fa-bars fa-fw m-0"></i>
                                 </button>
                             </div>
-                            <div class="col-6 text-center">
-                                <h5 id="chat-title" class="m-0 text-light">Moodle Chatbot</h5>
+                            <div class="chat-header-center">
+                                <span class="chat-header-avatar">
+                                    <i class="fa-solid fa-robot"></i>
+                                </span>
+                                <div class="chat-header-titles">
+                                    <h5 id="chat-title" class="m-0 text-light">Moodle Chatbot</h5>
+                                    <span class="chat-subtitle">Trợ lý học tập AI</span>
+                                </div>
                             </div>
-                            <div class="col-3 d-flex justify-content-end">
+                            <div class="chat-header-side chat-header-side-right">
                                 <button id="chatbot-close-btn" class="btn btn-icon-circle" title="Đóng chatbot">
                                     <i class="icon fa fa-xmark fa-fw m-0"></i>
                                 </button>
@@ -51,19 +66,16 @@ function local_mychatbot_before_footer() {
                         </div>
 
                         <div id="chat-input-area" class="position-relative">
-                            <div class="chat-input-wrapper">
-                                <textarea id="chat-input" placeholder="Nhập tin nhắn..." rows="1"></textarea>
-                                <div id="input-error" class="input-floating-error d-none">
-                                    <i class="fas fa-exclamation-circle"></i>
-                                    <span></span>
-                                    <div class="input-floating-error-arrow"></div>
-                                </div>
-                            </div>
-                                
                             <div id="quiz-options-container" class="quiz-options-panel d-none">
                                 <div class="quiz-options-header">
                                     <div class="quiz-options-title">
-                                        <p>Tải lên tài liệu và chọn cấu hình mong muốn</p>
+                                        <div class="quiz-options-icon">
+                                            <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                        </div>
+                                        <div>
+                                            <strong>Tạo câu hỏi Quiz bằng AI</strong>
+                                            <p>Tải tài liệu PDF và/hoặc nhập chủ đề bên dưới</p>
+                                        </div>
                                     </div>
 
                                     <button id="btn-cancel-quiz-mode" class="quiz-close-btn" title="Hủy tạo Quiz">
@@ -144,8 +156,8 @@ function local_mychatbot_before_footer() {
                                     </div>
                                 </div>
                             </div>
-                            
-                            <div id="chat-input-controls">
+
+                            <div id="chat-input-controls" class="chat-composer-bar">
                                 <div id="chat-actions-container">
                                     <button id="chat-actions-btn" class="btn btn-light btn-icon-circle position-relative" title="Thêm hành động">
                                         <i class="fa-solid fa-plus"></i>
@@ -182,7 +194,15 @@ function local_mychatbot_before_footer() {
 
                                     </div>
                                 </div>
-                                <button id="send-btn" class="btn btn-secondary btn-icon-circle" title="Gửi tin nhắn">
+                                <div class="chat-input-wrapper flex-grow-1">
+                                    <textarea id="chat-input" placeholder="Nhập tin nhắn..." rows="1"></textarea>
+                                    <div id="input-error" class="input-floating-error d-none">
+                                        <i class="fas fa-exclamation-circle"></i>
+                                        <span></span>
+                                        <div class="input-floating-error-arrow"></div>
+                                    </div>
+                                </div>
+                                <button id="send-btn" class="btn btn-primary btn-icon-circle" title="Gửi tin nhắn">
                                     <i class="fa-solid fa-paper-plane"></i>
                                 </button>
                             </div>

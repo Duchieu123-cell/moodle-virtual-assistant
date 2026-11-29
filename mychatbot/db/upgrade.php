@@ -10,94 +10,22 @@ defined('MOODLE_INTERNAL') || die();
 function xmldb_local_mychatbot_upgrade($oldversion): bool {
     global $DB;
     $dbman = $DB->get_manager();
-    $newversion = 2026112601; // Cập nhật phiên bản mới nhất
+    $newversion = 2026112902; // Cập nhật phiên bản mới nhất cũng như reset lại các bảng để đảm bảo tính toàn vẹn của dữ liệu và có thể test lại từ đầu.
 
     if ($oldversion < $newversion) {
-
-        $table_01 = new xmldb_table('local_mychatbot_conversation_titles');
-        $table_02 = new xmldb_table('local_mychatbot_conversation_history');
-        $table_03 = new xmldb_table('local_mychatbot_rag_file_references');
-        $table_04 = new xmldb_table('local_mychatbot_rag_web_references');
-        $table_06 = new xmldb_table('local_mychatbot_quiz_reminder_bandit_arms');
-        $table_07 = new xmldb_table('local_mychatbot_quiz_reminders');
-        $table_08 = new xmldb_table('local_mychatbot_quiz_reminder_logs');
-        $table_09 = new xmldb_table('local_mychatbot_quiz_reminder_formatted');
-        $table_10 = new xmldb_table('local_mychatbot_quiz_time_suggestion_titles');
-        $table_11 = new xmldb_table('local_mychatbot_quiz_time_suggestions');
-        $table_12 = new xmldb_table('local_mychatbot_quiz_time_suggestion_calendar_events');
-        $table_13 = new xmldb_table('local_mychatbot_assignment_reminders');
-        $table_14 = new xmldb_table('local_mychatbot_assignment_reminder_allow');
-        $table_15 = new xmldb_table('local_mychatbot_assignment_reminder_not_allow');
-        $table_16 = new xmldb_table('local_mychatbot_quiz_doc_suggestion_content');
-        $table_17 = new xmldb_table('local_mychatbot_quiz_doc_suggestion_references');
-        $table_18 = new xmldb_table('local_mychatbot_quiz_gen_request');
-        $table_19 = new xmldb_table('local_mychatbot_quiz_gen_questions');
-
-        if ($dbman->table_exists($table_01)) {
-            $dbman->drop_table($table_01);
-        }
-        if ($dbman->table_exists($table_02)) {
-            $dbman->drop_table($table_02);
-        }
-
-        if ($dbman->table_exists($table_03)) {
-            $dbman->drop_table($table_03);
-        }
-        if ($dbman->table_exists($table_04)) {
-            $dbman->drop_table($table_04);
-        }
-        if ($dbman->table_exists($table_06)) {
-            $dbman->drop_table($table_06);
-        }
-        if ($dbman->table_exists($table_07)) {
-            $dbman->drop_table($table_07);
-        }
-        if ($dbman->table_exists($table_08)) {
-            $dbman->drop_table($table_08);
-        }
-        if ($dbman->table_exists($table_09)) {
-            $dbman->drop_table($table_09);
-        }
-        if ($dbman->table_exists($table_10)) {
-            $dbman->drop_table($table_10);
-        }
-
-        if ($dbman->table_exists($table_11)) {
-            $dbman->drop_table($table_11);
-        }
-        if ($dbman->table_exists($table_12)) {
-            $dbman->drop_table($table_12);
-        }
-        if ($dbman->table_exists($table_13)) {
-            $dbman->drop_table($table_13);
-        }
-        if ($dbman->table_exists($table_14)) {
-            $dbman->drop_table($table_14);
-        }
-        if ($dbman->table_exists($table_15)) {
-            $dbman->drop_table($table_15);
-        }
-        if ($dbman->table_exists($table_16)) {
-            $dbman->drop_table($table_16);
-        }
-        if ($dbman->table_exists($table_17)) {
-            $dbman->drop_table($table_17);
-        }
-        if ($dbman->table_exists($table_18)) {
-            $dbman->drop_table($table_18);
-        }
-        if ($dbman->table_exists($table_19)) {
-            $dbman->drop_table($table_19);
-        }
+        
         $table = new xmldb_table('local_mychatbot_conversation_titles');
         $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
         $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
-        $table->add_field('title', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+        $table->add_field('title', XMLDB_TYPE_CHAR, '255', null, XMLDB_NOTNULL, null, 'No title');
         $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
         
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -112,6 +40,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_rag_file_references');
@@ -125,6 +56,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_rag_web_references');
@@ -137,6 +71,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_reminder_bandit_arms');
@@ -147,7 +84,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_field('beta', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '1');
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -175,6 +116,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_reminder_logs');
@@ -189,6 +133,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_reminder_formatted');
@@ -202,6 +149,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_time_suggestion_titles');
@@ -213,6 +163,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
 
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -230,6 +183,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_time_suggestion_calendar_events');
@@ -242,6 +198,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_assignment_reminders');
@@ -251,7 +210,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -263,7 +226,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_field('severity_level', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -275,7 +242,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_field('severity_level', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -295,6 +266,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
         $table = new xmldb_table('local_mychatbot_quiz_doc_suggestion_references');
@@ -307,6 +281,9 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_key('contentid_key', XMLDB_KEY_FOREIGN, ['contentid'], 'local_mychatbot_quiz_doc_suggestion_content', ['id']);
 
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -323,8 +300,10 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
-
 
         $table = new xmldb_table('local_mychatbot_quiz_gen_questions');
         $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
@@ -343,13 +322,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
-        // Lưu điểm nâng cấp (báo cho Moodle biết đã nâng cấp thành công đến phiên bản này)
-        upgrade_plugin_savepoint(true, $newversion, 'local', 'mychatbot');
-    }
-
-    if ($oldversion < 2026112801) {
         $table = new xmldb_table('local_mychatbot_course_snapshots');
         $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
         $table->add_field('courseid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
@@ -361,7 +338,11 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('courseid_key', XMLDB_KEY_FOREIGN, ['courseid'], 'course', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
@@ -377,11 +358,16 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
         $table->add_key('courseid_key', XMLDB_KEY_FOREIGN, ['courseid'], 'course', ['id']);
         $table->add_key('userid_key', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+        
         if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
             $dbman->create_table($table);
         }
 
-        upgrade_plugin_savepoint(true, 2026112801, 'local', 'mychatbot');
+        // Lưu điểm nâng cấp (báo cho Moodle biết đã nâng cấp thành công đến phiên bản này)
+        upgrade_plugin_savepoint(true, $newversion, 'local', 'mychatbot');
     }
 
     return true;

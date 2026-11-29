@@ -195,7 +195,7 @@ class send_message extends external_api {
             ];
 
             $response_object = self::call_fastapi_post($postdata);
-            // Tạo tiêu đề cuộc trò chuyện từ phản hồi
+            // Tạo tiêu đề cho cuộc trò chuyện mới
             $title = preg_replace('/^\s+|\s+$/m', '', $message);
             if (strlen($title) > 30) {
                 $title = substr($title, 0, 30) . ' ...';

@@ -48,7 +48,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         return Math.floor(Date.now() / 1000);
     }
     /**
-     * Display welcome message in chat window
+     * Show welcome message in chat window
      * @param {string} userFullName - User's full name
      */
     function showWelcomeMessage(userFullName) {
@@ -57,6 +57,12 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             .text(`Xin chào ${userFullName}!`);
 
         chatWindow.append(welcomeMsg);
+    }
+    /**
+     * Delete welcome message in chat window
+     */
+    function deleteWelcomeMessage() {
+        $('.welcome-message').remove();
     }
     /**
      * Add message to chat window and auto-scroll
@@ -135,16 +141,23 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
     }
     /**
-     * Display system message in chat window
+     * Show system message in chat window
      * @param {string} text - Message text
      * @param {string} type - 'status-ok' or 'status-error' or 'info'
      */
     function showSystemMessage(text, type) {
-        const msg = $('<div>').addClass('system-message m-1 p-2')
+        const msg = $('<div>')
+            .addClass('system-message m-1 p-2')
             .addClass(type);
         const prg = $('<p>').text(text);
         msg.append(prg);
         appendMessage(msg, false);
+    }
+    /**
+     * Delete system messages in chat window
+     */
+    function deleteSystemMessages() {
+        $('.system-message').remove();
     }
     /**
      * Hiển thị tin nhắn của người dùng
@@ -156,7 +169,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const userMessageWrapper = $('<div>').addClass('user-message-wrapper');
         const userAvatarIcon = $('<i>').addClass('fa-solid fa-user ml-2');
         const userMessageContent = $('<div>').addClass('user-message');
-        const formattedText = text.replace(/\n/g, '<br>').replace(/(<br>\s*)+/g, '<br>');
+        const formattedText = text
+            .replace(/\n/g, '<br>')
+            .replace(/(<br>\s*)+/g, '<br>');
         const userParagraph = $('<p>').html(formattedText);
         // Thêm nội dung chính
         userMessageContent.append(userParagraph);
@@ -693,18 +708,20 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
         isCheckingStatus = true;
         // Xóa các tin nhắn trạng thái cũ
-        chatWindow.find(
-            '.system-message.status-ok, .system-message.status-error, .system-message.info'
-        ).remove();
+        // chatWindow.find(
+        //     '.system-message.status-ok, .system-message.status-error, .system-message.info'
+        // ).remove();
+        deleteSystemMessages();
         showSystemMessage("Kiểm tra trạng thái chatbot...", "info");
 
         ajax.call([{
             methodname: 'local_mychatbot_check_status',
             args: {},
             done: function(data) {
-                chatWindow.find('.system-message.info').filter(function() {
-                    return $(this).text().includes("Kiểm tra trạng thái chatbot...");
-                }).remove();
+                // chatWindow.find('.system-message.info').filter(function() {
+                //     return $(this).text().includes("Kiểm tra trạng thái chatbot...");
+                // }).remove();
+                deleteSystemMessages();
 
                 if (data && data.status === 'ok') {
                     showSystemMessage(data.message, "status-ok");
@@ -718,9 +735,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 }
             },
             fail: function(ex) {
-                chatWindow.find('.system-message.info').filter(function() {
-                    return $(this).text().includes("Kiểm tra trạng thái chatbot...");
-                }).remove();
+                // chatWindow.find('.system-message.info').filter(function() {
+                //     return $(this).text().includes("Kiểm tra trạng thái chatbot...");
+                // }).remove();
+                deleteSystemMessages();
                 notification.exception(ex);
                 showSystemMessage(`Lỗi khi kiểm tra trạng thái chatbot: (${ex.message})`, "status-error");
             }
@@ -824,6 +842,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Send message to backend via AJAX
      */
     function sendMessage() {
+        // Xoá welcome message và system message đang hiển thị trên chat window
+        deleteWelcomeMessage();
+        deleteSystemMessages();
+
         if (inputMode == 'quiz') {
             if (!validateQuizRequestData()) {
                 return;
@@ -2352,9 +2374,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         inputMode = 'chat'; // Trả về trạng thái Chat
         selectedQuizFile = null;
 
-        chatWindow.find('.system-message.info').filter(function() {
-            return $(this).text().includes("Bạn chưa có yêu cầu tạo quiz nào.");
-        }).remove();
+        // chatWindow.find('.system-message.info').filter(function() {
+        //     return $(this).text().includes("Bạn chưa có yêu cầu tạo quiz nào.");
+        // }).remove();
+        deleteSystemMessages();
 
         hideQuizPromptError();
         hideQuizDifficultyError();

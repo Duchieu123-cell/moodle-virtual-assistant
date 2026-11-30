@@ -162,7 +162,8 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease,
+                transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
     text-align: left;
 }
 
@@ -171,11 +172,41 @@
     color: #3730a3;
 }
 
+.sidebar-item:active {
+    transform: scale(0.985);
+}
+
 .sidebar-item.active {
     background: linear-gradient(135deg, #4f46e5, #6366f1);
     color: #ffffff;
     font-weight: 600;
     box-shadow: 0 4px 10px rgba(79, 70, 229, 0.22);
+}
+
+.sidebar-item.is-loading {
+    position: relative;
+    overflow: hidden;
+}
+
+.sidebar-item.is-loading::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        100deg,
+        transparent 20%,
+        rgba(255, 255, 255, 0.24) 50%,
+        transparent 80%
+    );
+    transform: translateX(-100%);
+    animation: cbSidebarItemSheen 1.15s ease-in-out infinite;
+    pointer-events: none;
+}
+
+@keyframes cbSidebarItemSheen {
+    to {
+        transform: translateX(100%);
+    }
 }
 
 #chatbot-container.sidebar-expanded {
@@ -2029,5 +2060,151 @@
 
     #chatbot-container.sidebar-expanded #chatbot-sidebar {
         width: 245px;
+    }
+}
+
+/* ==========================================================================
+   Hiệu ứng chuyển đổi cuộc hội thoại & xuất hiện tin nhắn mượt mà (60fps GPU)
+   ========================================================================== */
+#chat-window.is-switching-out {
+    pointer-events: none;
+}
+
+#chat-window.is-switching-out > * {
+    animation: none !important;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.992);
+    transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1),
+                transform 150ms cubic-bezier(0.4, 0, 1, 1);
+    will-change: opacity, transform;
+}
+
+.msg-enter-prepare {
+    opacity: 0;
+    transform: translateY(10px) scale(0.988);
+    will-change: opacity, transform;
+}
+
+.msg-enter-prepare.msg-enter-active {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--cb-enter-delay, 0ms),
+                transform 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--cb-enter-delay, 0ms);
+}
+
+.msg-live-enter {
+    animation: cbMsgLiveEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes cbMsgLiveEnter {
+    from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.99);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+/* Skeleton shimmer khi tải lịch sử chậm hơn 150ms */
+.chat-skeleton-loader {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 8px 2px;
+    width: 100%;
+    animation: cbSkeletonFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.chat-skeleton-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+}
+
+.chat-skeleton-row.is-user {
+    justify-content: flex-end;
+}
+
+.chat-skeleton-row.is-bot {
+    justify-content: flex-start;
+}
+
+.chat-skeleton-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+    background-size: 220% 100%;
+    animation: cbSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+.chat-skeleton-bubble {
+    border-radius: 16px;
+    background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+    background-size: 220% 100%;
+    animation: cbSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+.chat-skeleton-row.is-user .chat-skeleton-bubble {
+    border-top-right-radius: 4px;
+    background: linear-gradient(90deg, #e0e7ff 25%, #eef2ff 50%, #e0e7ff 75%);
+    background-size: 220% 100%;
+}
+
+.chat-skeleton-row.is-bot .chat-skeleton-bubble {
+    border-top-left-radius: 4px;
+}
+
+.chat-skeleton-bubble.skel-short {
+    width: 52%;
+    height: 42px;
+}
+
+.chat-skeleton-bubble.skel-medium {
+    width: 66%;
+    height: 54px;
+}
+
+.chat-skeleton-bubble.skel-tall {
+    width: 78%;
+    height: 86px;
+}
+
+@keyframes cbSkeletonFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes cbSkeletonShimmer {
+    0% {
+        background-position: 100% 0;
+    }
+    100% {
+        background-position: -100% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #chat-window.is-switching-out > *,
+    .msg-enter-prepare,
+    .msg-enter-prepare.msg-enter-active,
+    .msg-live-enter,
+    .chat-skeleton-loader,
+    .chat-skeleton-bubble,
+    .chat-skeleton-avatar,
+    .sidebar-item.is-loading::after {
+        animation: none !important;
+        transition: opacity 80ms linear !important;
+        transform: none !important;
     }
 }

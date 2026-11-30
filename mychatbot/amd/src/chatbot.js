@@ -18,6 +18,13 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var inputMode = 'chat'; // Giá trị có thể là 'chat' hoặc 'quiz'
     var selectedQuizFile = null;
     var MAX_QUIZ_FILE_BYTES = 10 * 1024 * 1024; // 10MB
+    // QUẢN LÝ CHUYỂN CẢNH CUỘC HỘI THOẠI (chống giật & chống race condition)
+    var conversationSwitchToken = 0;
+    var conversationSwitchTimers = [];
+    var CONVERSATION_EXIT_MS = 150;
+    var CONVERSATION_ENTER_MS = 280;
+    var CONVERSATION_STAGGER_MS = 28;
+    var CONVERSATION_MAX_STAGGER_ITEMS = 8;
 
     /**
      * Định dạng một Unix timestamp (tính bằng giây)
@@ -56,6 +63,12 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             .addClass('welcome-message')
             .text(`Xin chào ${userFullName}!`);
 
+        if (!prefersReducedMotion()) {
+            welcomeMsg.addClass('msg-live-enter');
+            welcomeMsg.one('animationend', function() {
+                welcomeMsg.removeClass('msg-live-enter');
+            });
+        }
         chatWindow.append(welcomeMsg);
     }
     /**
@@ -65,93 +78,299 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         $('.welcome-message').remove();
     }
     /**
+     * Kiểm tra người dùng có bật chế độ giảm chuyển động trên hệ điều hành không
+     * @returns {boolean}
+     */
+    function prefersReducedMotion() {
+        return Boolean(
+            window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+    }
+
+    /**
+     * Đăng ký timer thuộc luồng chuyển cuộc hội thoại để có thể hủy sạch khi chuyển nhanh
+     * @param {number} timerId
+     * @returns {number}
+     */
+    function registerSwitchTimer(timerId) {
+        conversationSwitchTimers.push(timerId);
+        return timerId;
+    }
+
+    /**
+     * Hủy toàn bộ timer chuyển cảnh đang chờ
+     */
+    function clearSwitchTimers() {
+        conversationSwitchTimers.forEach(function(id) {
+            clearTimeout(id);
+        });
+        conversationSwitchTimers = [];
+    }
+
+    /**
+     * Hủy mọi tác vụ chuyển đổi hội thoại đang chạy (khi user đổi sang hành động khác)
+     */
+    function cancelPendingConversationSwitch() {
+        conversationSwitchToken++;
+        clearSwitchTimers();
+        if (chatWindow && chatWindow.length) {
+            chatWindow.stop(true, false).removeClass('is-switching-out');
+        }
+        if (sidebarContent && sidebarContent.length) {
+            sidebarContent.find('.sidebar-item.is-loading').removeClass('is-loading');
+        }
+    }
+
+    /**
+     * Tạo khung shimmer skeleton hiển thị mượt khi lịch sử hội thoại tải chậm hơn 150ms
+     * @returns {jQuery}
+     */
+    function createConversationSkeleton() {
+        return $(`
+            <div class="chat-skeleton-loader" aria-busy="true" aria-label="Đang tải nội dung cuộc trò chuyện">
+                <div class="chat-skeleton-row is-user">
+                    <div class="chat-skeleton-bubble skel-short"></div>
+                </div>
+                <div class="chat-skeleton-row is-bot">
+                    <div class="chat-skeleton-avatar"></div>
+                    <div class="chat-skeleton-bubble skel-tall"></div>
+                </div>
+                <div class="chat-skeleton-row is-user">
+                    <div class="chat-skeleton-bubble skel-medium"></div>
+                </div>
+            </div>
+        `);
+    }
+
+    /**
+     * Chạy hiệu ứng fade-out nhẹ cho các tin nhắn hiện tại trong #chat-window
+     * @param {number} token - Switch token hiện tại
+     * @param {number} durationMs - Thời lượng fade-out (ms)
+     * @returns {Promise<void>}
+     */
+    function fadeOutChatWindow(token, durationMs = CONVERSATION_EXIT_MS) {
+        if (
+            !chatWindow ||
+            !chatWindow.length ||
+            chatWindow.children().length === 0 ||
+            prefersReducedMotion() ||
+            durationMs <= 0
+        ) {
+            return Promise.resolve();
+        }
+        chatWindow.stop(true, false).addClass('is-switching-out');
+        // Force layout để đảm bảo transition chạy từ trạng thái hiện tại
+        void chatWindow[0].offsetHeight;
+
+        return new Promise(function(resolve) {
+            registerSwitchTimer(setTimeout(function() {
+                resolve();
+            }, durationMs));
+        });
+    }
+
+    /**
+     * Tính độ trễ stagger chỉ cho N tin nhắn cuối (vùng nhìn thấy ở đáy khung chat)
+     * @param {number} index - Vị trí tin nhắn trong mảng
+     * @param {number} totalCount - Tổng số tin nhắn
+     * @returns {number} Độ trễ (ms)
+     */
+    function computeTailStaggerDelay(index, totalCount) {
+        if (prefersReducedMotion() || totalCount <= 1) {
+            return 0;
+        }
+        var staggerStart = Math.max(0, totalCount - CONVERSATION_MAX_STAGGER_ITEMS);
+        if (index < staggerStart) {
+            return 0;
+        }
+        return (index - staggerStart) * CONVERSATION_STAGGER_MS;
+    }
+
+    /**
+     * Căn sẵn vị trí cuộn đáy khi các tin nhắn còn ẩn (.msg-enter-prepare) rồi kích hoạt trượt hiện mượt mà
+     * @param {Array<jQuery>} wrappers - Danh sách phần tử tin nhắn đã mount vào DOM
+     * @param {number} token - Switch token hiện tại
+     * @param {boolean} scrollToBottom - Có đặt sẵn vị trí cuộn ở đáy hay không
+     */
+    function revealPreparedMessages(wrappers, token, scrollToBottom = true) {
+        if (!chatWindow || !chatWindow.length || token !== conversationSwitchToken) {
+            return;
+        }
+        var validWrappers = (wrappers || []).filter(function(w) {
+            return w && w.length;
+        });
+
+        // Đặt vị trí cuộn đáy NGAY TRƯỚC KHI hiện hình để loại bỏ hoàn toàn cảm giác cuộn giật 400ms
+        if (scrollToBottom) {
+            chatWindow[0].scrollTop = chatWindow[0].scrollHeight;
+        }
+
+        if (validWrappers.length === 0) {
+            return;
+        }
+
+        if (prefersReducedMotion()) {
+            validWrappers.forEach(function(w) {
+                w.removeClass('msg-enter-prepare msg-enter-active');
+            });
+            return;
+        }
+
+        var maxDelay = 0;
+        validWrappers.forEach(function(w, idx) {
+            var delay = computeTailStaggerDelay(idx, validWrappers.length);
+            if (delay > maxDelay) {
+                maxDelay = delay;
+            }
+            if (w[0]) {
+                w[0].style.setProperty('--cb-enter-delay', delay + 'ms');
+            }
+        });
+
+        // Đảm bảo trình duyệt commit frame opacity: 0 ở vị trí scroll đáy trước khi bắt đầu trượt hiện
+        void chatWindow[0].offsetHeight;
+
+        window.requestAnimationFrame(function() {
+            if (token !== conversationSwitchToken) {
+                return;
+            }
+            if (scrollToBottom) {
+                chatWindow[0].scrollTop = chatWindow[0].scrollHeight;
+            }
+            validWrappers.forEach(function(w) {
+                w.addClass('msg-enter-active');
+            });
+
+            // Gỡ các class animation sau khi kết thúc để giải phóng GPU layer
+            registerSwitchTimer(setTimeout(function() {
+                if (token !== conversationSwitchToken) {
+                    return;
+                }
+                validWrappers.forEach(function(w) {
+                    w.removeClass('msg-enter-prepare msg-enter-active');
+                    if (w[0]) {
+                        w[0].style.removeProperty('--cb-enter-delay');
+                    }
+                });
+            }, CONVERSATION_ENTER_MS + maxDelay + 60));
+        });
+    }
+
+    /**
+     * Đo tràn chiều cao bong bóng tin nhắn và gắn nút mở rộng nếu cần
+     * @param {jQuery} messageElement
+     * @param {boolean} sync - true để đo đồng bộ trước khi reveal (tránh giật layout)
+     */
+    function setupMessageOverflow(messageElement, sync = false) {
+        var contentBubble = null;
+        if (messageElement.hasClass('user-message-wrapper')) {
+            contentBubble = messageElement.find('.user-message');
+        } else if (messageElement.hasClass('bot-message-wrapper')) {
+            contentBubble = messageElement.find('.bot-message');
+        }
+        if (!contentBubble || !contentBubble.length) {
+            return;
+        }
+
+        var isRichInteractiveCard = contentBubble.hasClass('quiz-preview-bot-message')
+            || contentBubble.hasClass('analytics-bot-message')
+            || contentBubble.find('.quiz-preview-container, .analytics-kpi-grid, .chart-message').length > 0;
+        if (isRichInteractiveCard) {
+            contentBubble.addClass('is-rich-card');
+            return;
+        }
+
+        var contentEl = contentBubble[0];
+        var measureAndAttach = function() {
+            if (!contentEl || !document.body.contains(contentEl) || contentBubble.hasClass('is-overflowing')) {
+                return;
+            }
+            var isOverflowing = contentEl.scrollHeight > contentEl.clientHeight;
+            if (isOverflowing) {
+                // Thêm class này để kích hoạt gradient CSS
+                contentBubble.addClass('is-overflowing');
+
+                // Nếu bị tràn, tạo và thêm nút "Mở rộng"
+                var expandBtn = $('<button class="message-expand-btn" title="Hiển thị thêm"></button>');
+
+                expandBtn.on('click', function(e) {
+                    e.stopPropagation();
+                    var button = $(this);
+                    var isCurrentlyExpanded = contentBubble.hasClass('expanded');
+                    var beforeMessage = contentBubble.outerHeight(true);
+                    contentBubble.toggleClass('expanded');
+                    var afterMessage = contentBubble.outerHeight(true);
+                    if (isCurrentlyExpanded) {
+                        button.attr('title', 'Hiển thị thêm');
+                        chatWindow.scrollTop(chatWindow.scrollTop() - (beforeMessage - afterMessage));
+                    } else {
+                        button.attr('title', 'Thu gọn');
+                        chatWindow.scrollTop(chatWindow.scrollTop() - (beforeMessage - afterMessage));
+                    }
+                });
+
+                contentBubble.prepend(expandBtn);
+            }
+        };
+
+        if (sync) {
+            measureAndAttach();
+        } else {
+            setTimeout(measureAndAttach, 10);
+        }
+    }
+
+    /**
      * Add message to chat window and auto-scroll
      * @param {jQuery} messageElement - jQuery element to append
      * @param {boolean} autoScroll - whether to auto-scroll to bottom, default true
+     * @param {Object} options - Tùy chọn hiệu ứng ({ batchMode, liveEnter })
+     * @returns {jQuery}
      */
-    function appendMessage(messageElement, autoScroll = true) {
+    function appendMessage(messageElement, autoScroll = true, options = {}) {
+        var opts = options || {};
         if (chatWindow && chatWindow.length) {
+            var isBatch = Boolean(opts.batchMode);
+            if (isBatch) {
+                messageElement.addClass('msg-enter-prepare');
+            } else if (opts.liveEnter && !prefersReducedMotion()) {
+                messageElement.addClass('msg-live-enter');
+                messageElement.one('animationend', function() {
+                    messageElement.removeClass('msg-live-enter');
+                });
+                setTimeout(function() {
+                    messageElement.removeClass('msg-live-enter');
+                }, 260);
+            }
+
             // 1. Nối element vào cửa sổ chat
             chatWindow.append(messageElement);
-            // 2. Tìm bong bóng nội dung thực tế (user-message hoặc bot-message)
-            var contentBubble = null;
-            if (messageElement.hasClass('user-message-wrapper')) {
-                contentBubble = messageElement.find('.user-message');
-            } else if (messageElement.hasClass('bot-message-wrapper')) {
-                contentBubble = messageElement.find('.bot-message');
-            } else {
-                // Các trường hợp khác -> bỏ qua
-            }
-            // 3. Kiểm tra xem có bị tràn (overflow) không (bỏ qua các card tương tác có layout/scroll riêng)
-            if (contentBubble && contentBubble.length) {
-                var isRichInteractiveCard = contentBubble.hasClass('quiz-preview-bot-message')
-                    || contentBubble.hasClass('analytics-bot-message')
-                    || contentBubble.find('.quiz-preview-container, .analytics-kpi-grid, .chart-message').length > 0;
-                if (isRichInteractiveCard) {
-                    contentBubble.addClass('is-rich-card');
-                } else {
-                    var contentEl = contentBubble[0];
 
-                    // Dùng setTimeout để đợi trình duyệt tính toán xong chiều cao
-                    setTimeout(function() {
-                    // So sánh chiều cao cuộn (tổng) và chiều cao hiển thị (khả dụng)
-                    var isOverflowing = contentEl.scrollHeight > contentEl.clientHeight;
-                    if (isOverflowing) {
-                        // Thêm class này để kích hoạt gradient CSS
-                        contentBubble.addClass('is-overflowing');
+            // 2. Đo overflow (đồng bộ khi batch history để không giật chiều cao sau khi hiện)
+            setupMessageOverflow(messageElement, isBatch);
 
-                        // 4. Nếu bị tràn, tạo và thêm nút "Mở rộng"
-                        var expandBtn = $('<button class="message-expand-btn" title="Hiển thị thêm"></button>');
-
-                        // 5. Thêm sự kiện click cho nút
-                        expandBtn.on('click', function(e) {
-                            // Ngăn sự kiện click nổi bọt
-                            e.stopPropagation();
-                            var button = $(this);
-                            // Kiểm tra trạng thái trước khi thay đổi
-                            var isCurrentlyExpanded = contentBubble.hasClass('expanded');
-                            var beforeMessage = contentBubble.outerHeight(true);
-                            // Bật/tắt class 'expanded'
-                            // CSS sẽ tự động ẨN/HIỆN gradient dựa trên class này
-                            contentBubble.toggleClass('expanded');
-                            var afterMessage = contentBubble.outerHeight(true);
-                            if (isCurrentlyExpanded) {
-                                // --- ĐANG THU GỌN ---
-                                button.attr('title', 'Hiển thị thêm');
-                                // Cuộn để giữ tin nhắn ở trong tầm nhìn
-                                chatWindow.scrollTop(chatWindow.scrollTop() - (beforeMessage - afterMessage));
-                            } else {
-                                // --- ĐANG MỞ RỘNG ---
-                                button.attr('title', 'Thu gọn');
-                                // Cuộn xuống dưới cùng của tin nhắn đó để đảm bảo tin nhắn mở rộng không bị che
-                                chatWindow.scrollTop(chatWindow.scrollTop() - (beforeMessage - afterMessage));
-                            }
-                        });
-
-                        // 6. Thêm nút vào bên trong bong bóng chat
-                        contentBubble.prepend(expandBtn);
-                    }
-                }, 10); // 10ms thường là đủ
-                }
-            }
-            // 7. Cuộn xuống dưới cùng nếu autoScroll = true
-            if (autoScroll) {
+            // 3. Cuộn xuống dưới cùng nếu autoScroll = true và không ở chế độ batch
+            if (autoScroll && !isBatch) {
                 chatWindow.scrollTop(chatWindow.prop("scrollHeight"));
             }
         }
+        return messageElement;
     }
     /**
      * Show system message in chat window
      * @param {string} text - Message text
      * @param {string} type - 'status-ok' or 'status-error' or 'info'
+     * @param {Object} options - Tùy chọn hiệu ứng ({ batchMode, liveEnter })
+     * @returns {jQuery}
      */
-    function showSystemMessage(text, type) {
+    function showSystemMessage(text, type, options = {}) {
         const msg = $('<div>')
             .addClass('system-message m-1 p-2')
             .addClass(type);
         const prg = $('<p>').text(text);
         msg.append(prg);
-        appendMessage(msg, false);
+        return appendMessage(msg, false, options);
     }
     /**
      * Delete system messages in chat window
@@ -164,8 +383,11 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * @param {string} text - Nội dung tin nhắn
      * @param {number} timestamp - (Tùy chọn) Timestamp (giây) để hiển thị
      * @param {boolean} autoScroll - whether to auto-scroll to bottom, default true
+     * @param {Object} options - Tùy chọn hiệu ứng ({ batchMode, liveEnter })
+     * @returns {jQuery}
      */
-    function showUserMessage(text, timestamp = null, autoScroll = true) {
+    function showUserMessage(text, timestamp = null, autoScroll = true, options = {}) {
+        const opts = options || {};
         const userMessageWrapper = $('<div>').addClass('user-message-wrapper');
         const userAvatarIcon = $('<i>').addClass('fa-solid fa-user ml-2');
         const userMessageContent = $('<div>').addClass('user-message');
@@ -180,7 +402,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const userTimestamp = $('<div>').addClass('timestamp').text(formattedTime);
         userMessageContent.append(userTimestamp);
         userMessageWrapper.append(userMessageContent).append(userAvatarIcon);
-        appendMessage(userMessageWrapper, autoScroll);
+        return appendMessage(userMessageWrapper, autoScroll, {
+            batchMode: Boolean(opts.batchMode),
+            liveEnter: !opts.batchMode && opts.liveEnter !== false
+        });
     }
     /**
      * Hiển thị tin nhắn của bot
@@ -189,8 +414,11 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * @param {Array} webinfos - (Tùy chọn) Danh sách kết quả web search
      * @param {number} timestamp - (Tùy chọn) Timestamp (giây) để hiển thị
      * @param {boolean} autoScroll - whether to auto-scroll to bottom, default true
+     * @param {Object} options - Tùy chọn hiệu ứng ({ batchMode, liveEnter })
+     * @returns {jQuery}
      */
-    function showBotMessage(text, fileinfos = null, webinfos = null, timestamp = null, autoScroll = true) {
+    function showBotMessage(text, fileinfos = null, webinfos = null, timestamp = null, autoScroll = true, options = {}) {
+        const opts = options || {};
         const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
         const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
         const botMessageContent = $('<div>').addClass('bot-message');
@@ -257,7 +485,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
         botMessageContent.append(botTimestamp);
         botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-        appendMessage(botMessageWrapper, autoScroll);
+        return appendMessage(botMessageWrapper, autoScroll, {
+            batchMode: Boolean(opts.batchMode),
+            liveEnter: !opts.batchMode && opts.liveEnter !== false
+        });
     }
     /**
      * Tải tất cả tiêu đề cuộc trò chuyện
@@ -310,19 +541,37 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Xử lý khi click vào một tiêu đề
+     * Xử lý khi click vào một tiêu đề cuộc hội thoại trên sidebar (chuyển cảnh mượt, không giật)
      * @param {number} id - ID của cuộc trò chuyện
      * @param {any} element - Nút đã được click
      */
     function onConversationClick(id, element) {
+        // Nếu đang đứng đúng cuộc hội thoại này (đã tải thành công và không lỗi) thì tránh xóa & tải lại gây nháy
+        var isSameConversation = (
+            Number(id) === Number(currentConversationId) &&
+            element && element.hasClass('active') &&
+            chatWindow && chatWindow.length &&
+            chatWindow.children().length > 0 &&
+            !chatWindow.hasClass('is-switching-out') &&
+            chatWindow.find('.chat-skeleton-loader, .system-message.status-error').length === 0
+        );
+        if (isSameConversation) {
+            if (window.innerWidth < 768 && chatbotContainer && chatbotContainer.hasClass('sidebar-expanded')) {
+                chatbotContainer.removeClass('sidebar-expanded');
+                $('#sidebar-backdrop').addClass('d-none');
+            }
+            return;
+        }
+
+        var wasAlreadySwitchingOut = Boolean(chatWindow && chatWindow.hasClass('is-switching-out'));
+        clearSwitchTimers();
+        var switchToken = ++conversationSwitchToken;
+
         // Đặt lại ID hiện tại
         currentConversationId = id;
 
-        // Xóa cửa sổ chat
-        chatWindow.empty();
-
-        // Đánh dấu "active"
-        sidebarContent.find('.sidebar-item').removeClass('active');
+        // Đánh dấu "active" ngay lập tức để phản hồi tức thì
+        sidebarContent.find('.sidebar-item').removeClass('active is-loading');
         element.addClass('active');
 
         // Trên mobile, đóng sidebar drawer sau khi chọn cuộc trò chuyện
@@ -331,42 +580,92 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             $('#sidebar-backdrop').addClass('d-none');
         }
 
-        // Hiển thị loading
-        showSystemMessage("Đang tải nội dung...", "info");
-        chatbotContainer.removeClass('no-before no-after');
+        // Giữ viền container ổn định khi chuyển đổi lịch sử (không nháy viền neon xoay)
+        chatbotContainer.addClass('no-before no-after');
 
-        // Gọi API lấy lịch sử chat
+        var requestCompleted = false;
+        var exitCompleted = false;
+        var fetchedMessages = null;
+        var fetchError = null;
+
+        var renderLoadedConversation = function() {
+            if (switchToken !== conversationSwitchToken) {
+                return;
+            }
+            element.removeClass('is-loading');
+            chatWindow.stop(true, false).removeClass('is-switching-out').empty();
+
+            if (fetchError) {
+                notification.exception(fetchError);
+                var errEl = showSystemMessage(
+                    `Lỗi tải lịch sử hội thoại: (${fetchError.message})`,
+                    'status-error',
+                    { batchMode: true }
+                );
+                revealPreparedMessages([errEl], switchToken, false);
+                return;
+            }
+
+            if (!fetchedMessages || fetchedMessages.length === 0) {
+                var emptyEl = showSystemMessage('Đoạn chat chưa có nội dung.', 'info', { batchMode: true });
+                revealPreparedMessages([emptyEl], switchToken, false);
+                return;
+            }
+
+            // Render batch các tin nhắn ở trạng thái ẩn rồi trượt lên ngay tại đáy (không cuộn giật)
+            var wrappers = [];
+            fetchedMessages.forEach(function(msg) {
+                wrappers.push(showUserMessage(msg.usermessage, msg.timecreated, false, { batchMode: true }));
+                wrappers.push(showBotMessage(
+                    msg.botresponse,
+                    msg.fileinfos,
+                    msg.websearchinfos,
+                    msg.timecreated,
+                    false,
+                    { batchMode: true }
+                ));
+            });
+            revealPreparedMessages(wrappers, switchToken, true);
+        };
+
+        // 1. Chạy song song hiệu ứng fade-out tin nhắn cũ (150ms)
+        fadeOutChatWindow(switchToken, wasAlreadySwitchingOut ? 60 : CONVERSATION_EXIT_MS).then(function() {
+            if (switchToken !== conversationSwitchToken) {
+                return;
+            }
+            exitCompleted = true;
+            if (requestCompleted) {
+                renderLoadedConversation();
+            } else {
+                // Chỉ hiện shimmer skeleton nếu API chậm hơn thời gian fade-out
+                element.addClass('is-loading');
+                chatWindow.removeClass('is-switching-out').empty().append(createConversationSkeleton());
+            }
+        });
+
+        // 2. Chạy song song gọi API lấy lịch sử chat
         ajax.call([{
             methodname: 'local_mychatbot_get_conversation_history',
             args: { conversationid: id },
             done: function(messages) {
-                // Xóa tin nhắn "Đang tải nội dung..."
-                chatWindow.empty();
-                if (messages.length === 0) {
-                    showSystemMessage("Đoạn chat chưa có nội dung.", "info");
-                    chatbotContainer.addClass('no-before no-after');
+                if (switchToken !== conversationSwitchToken) {
                     return;
                 }
-                // Đoạn chat đã có nội dung
-                // Lặp qua và hiển thị lại các tin nhắn
-                messages.forEach(function(msg) {
-                    // Tái tạo tin nhắn người dùng
-                    showUserMessage(msg.usermessage, msg.timecreated, false);
-                    // Tái tạo tin nhắn bot
-                    showBotMessage(
-                        msg.botresponse, msg.fileinfos, msg.websearchinfos, msg.timecreated, false
-                    );
-                });
-                // Cuộn xuống dưới cùng sau khi tải xong toàn bộ tin nhắn
-                chatWindow.animate({
-                    scrollTop: chatWindow.prop("scrollHeight")
-                }, 400);
-                // Ẩn pseudo-elements
-                chatbotContainer.addClass('no-before no-after');
+                requestCompleted = true;
+                fetchedMessages = messages;
+                if (exitCompleted) {
+                    renderLoadedConversation();
+                }
             },
             fail: function(ex) {
-                notification.exception(ex);
-                showSystemMessage(`Lỗi tải lịch sử hội thoại: (${ex.message})`, "status-error");
+                if (switchToken !== conversationSwitchToken) {
+                    return;
+                }
+                requestCompleted = true;
+                fetchError = ex;
+                if (exitCompleted) {
+                    renderLoadedConversation();
+                }
             }
         }]);
     }
@@ -842,6 +1141,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Send message to backend via AJAX
      */
     function sendMessage() {
+        // Hủy mọi tác vụ chuyển đổi hội thoại đang chờ trước khi gửi tin nhắn mới
+        cancelPendingConversationSwitch();
         // Xoá welcome message và system message đang hiển thị trên chat window
         deleteWelcomeMessage();
         deleteSystemMessages();
@@ -1041,6 +1342,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Xử lý click nút Nhắc nhở quiz
      */
     function handleQuizReminderClick() {
+        cancelPendingConversationSwitch();
         // Dọn dẹp chat window
         chatWindow.empty();
         // Ẩn badge thông báo nếu đang hiện
@@ -1117,6 +1419,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Xử lý click nút Nhắc nhở assignment
      */
     function handleAssignmentReminderClick() {
+        cancelPendingConversationSwitch();
         // Dọn dẹp chat window
         chatWindow.empty();
         // Ẩn badge thông báo nếu đang hiện
@@ -1198,21 +1501,31 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Xử lý khi bắt đầu cuộc trò chuyện mới
      */
     function handleNewChat() {
+        clearSwitchTimers();
+        var switchToken = ++conversationSwitchToken;
         // Đặt lại ID cuộc trò chuyện
         currentConversationId = 0;
-        // Xóa cửa sổ chat
-        if (chatWindow && chatWindow.length) {
-            chatWindow.empty();
-        }
-        // Xóa active
-        sidebarContent.find('.sidebar-item').removeClass('active');
-        // Đặt lại cờ kiểm tra trạng thái
-        isCheckingStatus = false;
-        // Chạy lại checkChatbotStatus
-        checkChatbotStatus();
+        // Xóa active & trạng thái loading trên sidebar
+        sidebarContent.find('.sidebar-item').removeClass('active is-loading');
+        chatbotContainer.addClass('no-before no-after');
+
+        // Làm mờ nhẹ các tin nhắn cũ (nếu có) trước khi mở cuộc trò chuyện mới
+        fadeOutChatWindow(switchToken, CONVERSATION_EXIT_MS).then(function() {
+            if (switchToken !== conversationSwitchToken) {
+                return;
+            }
+            if (chatWindow && chatWindow.length) {
+                chatWindow.removeClass('is-switching-out').empty();
+            }
+            // Đặt lại cờ kiểm tra trạng thái
+            isCheckingStatus = false;
+            // Chạy lại checkChatbotStatus
+            checkChatbotStatus();
+        });
     }
     /**
-     * Lấy Course ID hiện tại từ thuộc tính data-courseid của container (tránh nhầm cmid ở URL ?id=).
+     * Lấy Course ID hiện tại từ thuộc tính data-courseid của container,
+     * kèm fallback an toàn từ ?id= chỉ khi đang ở trang /course/view.php (tránh nhầm cmid ở /mod/...).
      * @returns {number} courseId (> 1) hoặc 0 nếu đang ở Site Home / Dashboard
      */
     function getCurrentCourseId() {
@@ -1221,6 +1534,17 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             if (attrId && !isNaN(attrId) && attrId > 1) {
                 return attrId;
             }
+        }
+        try {
+            if (window.location && /\/course\/view\.php$/i.test(window.location.pathname || '')) {
+                let params = new URLSearchParams(window.location.search || '');
+                let urlId = parseInt(params.get('id'), 10);
+                if (urlId && !isNaN(urlId) && urlId > 1) {
+                    return urlId;
+                }
+            }
+        } catch (e) {
+            // Bỏ qua nếu môi trường không hỗ trợ URLSearchParams
         }
         return 0;
     }
@@ -1240,6 +1564,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Xử lý click nút Kiểm tra tiến độ khóa học
      */
     function handleCourseProgressClick() {
+        cancelPendingConversationSwitch();
         // Dọn dẹp chat window và reset state
         chatWindow.empty();
         currentConversationId = 0;
@@ -2185,6 +2510,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
      * Bật chế độ tạo quiz
      */
     function handleCreateQuizClick() {
+        cancelPendingConversationSwitch();
         // Dọn dẹp chat window và reset state
         chatWindow.empty();
         currentConversationId = 0;

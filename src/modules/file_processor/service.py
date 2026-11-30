@@ -340,7 +340,8 @@ class FileProcessService():
                 FileProcessService._extract_pdf_pages_sync, file_path
             )
             total_pages_with_visuals = 0
-            visual_content_error = False
+            consecutive_vision_errors = 0
+            MAX_CONSECUTIVE_VISION_ERRORS = 2
 
             for page_info in extracted_pages:
                 page_number = page_info["page_num"]
@@ -348,8 +349,8 @@ class FileProcessService():
                 has_visuals = page_info["has_visuals"]
                 img_data = page_info["img_data"]
 
-                # 4. Xử lý hình ảnh / sơ đồ bằng Vision LLM
-                if has_visuals and img_data and not visual_content_error:
+                # 4. Xử lý hình ảnh / sơ đồ bằng Vision LLM (chỉ bỏ qua các trang sau khi lỗi liên tiếp >= 2)
+                if has_visuals and img_data and consecutive_vision_errors < MAX_CONSECUTIVE_VISION_ERRORS:
                     logger.info(
                         "Page %d: Meaningful visual content detected. Calling Vision LLM...",
                         page_number,
@@ -360,15 +361,24 @@ class FileProcessService():
                         description = await VisionProcessService.describe_image(image)
 
                     if description == "error":
+                        consecutive_vision_errors += 1
                         logger.error(
-                            "Page %d: Vision LLM encountered an error -> Skip Vision step for remaining pages.",
+                            "Page %d: Vision LLM failed (%d/%d consecutive errors).",
                             page_number,
+                            consecutive_vision_errors,
+                            MAX_CONSECUTIVE_VISION_ERRORS,
                         )
-                        visual_content_error = True
+                        if consecutive_vision_errors >= MAX_CONSECUTIVE_VISION_ERRORS:
+                            logger.error(
+                                "Skipping Vision step for remaining pages after %d consecutive total failures.",
+                                consecutive_vision_errors,
+                            )
                     elif description:
+                        consecutive_vision_errors = 0
                         logger.info("Page %d: Vision LLM extracted useful visual context.", page_number)
                         text = f"{text}\n\n[Nội dung phân tích từ Hình ảnh/Sơ đồ]\n{description}".strip()
                     else:
+                        consecutive_vision_errors = 0
                         logger.info(
                             "Page %d: Visual content is decorative only (SKIP_IMAGE) -> Ignored.",
                             page_number,

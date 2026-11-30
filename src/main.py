@@ -12,6 +12,7 @@ from src.modules.analyze_bot.router import router as analyze_router
 from src.modules.chat_bot.router import router as chat_router
 from src.modules.docs_suggest_bot.router import router as docs_suggest_router
 from src.modules.file_upload.router import router as file_upload_router
+from src.modules.file_upload.service import IngestionWorkerSingleton
 from src.modules.quiz_gen_bot.router import router as quiz_gen_router
 from src.modules.reminder_bot.router import router as reminder_router
 from src.modules.status_check.router import router as status_check_router
@@ -21,7 +22,9 @@ from src.modules.vector_database.vector_db import VectorDatabaseSingleton
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await VectorDatabaseSingleton.get().startup()
+    await IngestionWorkerSingleton.get().start()
     yield
+    await IngestionWorkerSingleton.get().stop()
     await VectorDatabaseSingleton.get().close()
 
 

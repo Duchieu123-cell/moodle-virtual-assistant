@@ -2,6 +2,7 @@ from src.modules.vision_processor.service import VisionProcessService
 from langchain_core.documents import Document
 from collections import Counter
 from PIL import Image
+import asyncio
 import unicodedata
 import pymupdf
 import io
@@ -267,92 +268,136 @@ class FileProcessService():
         return False
 
     @staticmethod
+    def _extract_pdf_pages_sync(file_path: str) -> tuple[int, list[dict]]:
+        """
+        Tác vụ CPU-bound chạy trong worker thread (asyncio.to_thread):
+        mở PDF, lọc header/footer, trích xuất text + bảng và render PNG 2x cho trang có sơ đồ/hình ảnh.
+        """
+        extracted_pages: list[dict] = []
+        with pymupdf.open(file_path) as pdf_document:
+            total_pages = len(pdf_document)
+            logger.info("Start processing PDF: %s (%d pages) ---", file_path, total_pages)
+
+            headers_footers_blacklist = FileProcessService._find_repetitive_headers_footers(pdf_document)
+
+            for page_num in range(total_pages):
+                page = pdf_document.load_page(page_num)
+
+                # Nhận diện trang là Slide (khổ ngang) hay Giáo trình (khổ dọc)
+                is_slide = page.rect.width > page.rect.height
+
+                # Chỉ bỏ qua trang bìa (page_num == 0) nếu đây là Giáo trình khổ dọc dài (> 15 trang)
+                if page_num == 0 and (not is_slide) and total_pages > 15:
+                    logger.info("Page 1: Skipped cover page of long textbook.")
+                    continue
+
+                # 1. Trích xuất văn bản sạch và bảng biểu Markdown
+                text, table_rects = FileProcessService._extract_text_and_tables(
+                    page, headers_footers_blacklist
+                )
+
+                # 2. Kiểm tra sự tồn tại của hình ảnh/sơ đồ có ý nghĩa
+                has_visuals = FileProcessService._has_meaningful_visuals(page, table_rects)
+
+                if not text and not has_visuals:
+                    logger.info("Page %d: Empty text and no meaningful visuals -> Skip.", page_num + 1)
+                    continue
+
+                # 3. Lọc trang rác (Mục lục, Tài liệu tham khảo,...)
+                if FileProcessService._is_garbage_page(
+                    text, page_num + 1, total_pages, is_slide, has_visuals
+                ):
+                    logger.info("Page %d: Identified as garbage page -> Skip.", page_num + 1)
+                    continue
+
+                img_data: bytes | None = None
+                if has_visuals:
+                    # Render trang ở độ phân giải 2x để đọc rõ chữ nhỏ trong sơ đồ
+                    mat = pymupdf.Matrix(2.0, 2.0)
+                    pix = page.get_pixmap(matrix=mat, alpha=False)
+                    img_data = pix.tobytes("png")
+
+                extracted_pages.append(
+                    {
+                        "page_num": page_num + 1,
+                        "text": text,
+                        "has_visuals": has_visuals,
+                        "img_data": img_data,
+                    }
+                )
+
+        return total_pages, extracted_pages
+
+    @staticmethod
     async def _process_pdf(file_path: str, metadata: dict) -> list[Document]:
         """
-        Xử lý PDF thông minh: Trích xuất Text + Bảng Markdown + Vision LLM cho Slide/Hình ảnh/Sơ đồ.
+        Xử lý PDF thông minh: Chạy PyMuPDF trong asyncio.to_thread để không block event loop,
+        sau đó gọi Vision LLM bất đồng bộ cho các trang có Slide/Hình ảnh/Sơ đồ.
         """
-        docs = []
+        docs: list[Document] = []
         try:
-            with pymupdf.open(file_path) as pdf_document:
-                total_pages = len(pdf_document)
-                logger.info("Start processing PDF: %s (%d pages) ---", file_path, total_pages)
+            total_pages, extracted_pages = await asyncio.to_thread(
+                FileProcessService._extract_pdf_pages_sync, file_path
+            )
+            total_pages_with_visuals = 0
+            visual_content_error = False
 
-                headers_footers_blacklist = FileProcessService._find_repetitive_headers_footers(pdf_document)
-                total_pages_with_visuals = 0
-                visual_content_error = False
+            for page_info in extracted_pages:
+                page_number = page_info["page_num"]
+                text = page_info["text"]
+                has_visuals = page_info["has_visuals"]
+                img_data = page_info["img_data"]
 
-                for page_num in range(total_pages):
-                    page = pdf_document.load_page(page_num)
-                    
-                    # Nhận diện trang là Slide (khổ ngang) hay Giáo trình (khổ dọc)
-                    is_slide = page.rect.width > page.rect.height
-
-                    # Chỉ bỏ qua trang bìa (page_num == 0) nếu đây là Giáo trình khổ dọc dài (> 15 trang)
-                    # Giữ lại trang 1 nếu là Slide bài giảng hoặc tài liệu ngắn vì thường chứa tên chủ đề chính
-                    if page_num == 0 and (not is_slide) and total_pages > 15:
-                        logger.info("Page 1: Skipped cover page of long textbook.")
-                        continue
-
-                    # 1. Trích xuất văn bản sạch và bảng biểu Markdown
-                    text, table_rects = FileProcessService._extract_text_and_tables(
-                        page, headers_footers_blacklist
+                # 4. Xử lý hình ảnh / sơ đồ bằng Vision LLM
+                if has_visuals and img_data and not visual_content_error:
+                    logger.info(
+                        "Page %d: Meaningful visual content detected. Calling Vision LLM...",
+                        page_number,
                     )
+                    total_pages_with_visuals += 1
 
-                    # 2. Kiểm tra sự tồn tại của hình ảnh/sơ đồ có ý nghĩa
-                    has_visuals = FileProcessService._has_meaningful_visuals(page, table_rects)
+                    with Image.open(io.BytesIO(img_data)) as image:
+                        description = await VisionProcessService.describe_image(image)
 
-                    if not text and not has_visuals:
-                        logger.info("Page %d: Empty text and no meaningful visuals -> Skip.", page_num + 1)
-                        continue
+                    if description == "error":
+                        logger.error(
+                            "Page %d: Vision LLM encountered an error -> Skip Vision step for remaining pages.",
+                            page_number,
+                        )
+                        visual_content_error = True
+                    elif description:
+                        logger.info("Page %d: Vision LLM extracted useful visual context.", page_number)
+                        text = f"{text}\n\n[Nội dung phân tích từ Hình ảnh/Sơ đồ]\n{description}".strip()
+                    else:
+                        logger.info(
+                            "Page %d: Visual content is decorative only (SKIP_IMAGE) -> Ignored.",
+                            page_number,
+                        )
 
-                    # 3. Lọc trang rác (Mục lục, Tài liệu tham khảo,...)
-                    if FileProcessService._is_garbage_page(
-                        text, page_num + 1, total_pages, is_slide, has_visuals
-                    ):
-                        logger.info("Page %d: Identified as garbage page -> Skip.", page_num + 1)
-                        continue
+                # Kiểm tra độ dài tối thiểu lần cuối sau khi đã gộp cả Text + Table + Vision
+                if len(text) < 20:
+                    logger.info("Page %d: Final content too short (< 20 chars) -> Skip.", page_number)
+                    continue
 
-                    # 4. Xử lý hình ảnh / sơ đồ bằng Vision LLM
-                    if has_visuals and not visual_content_error:
-                        logger.info("Page %d: Meaningful visual content detected. Calling Vision LLM...", page_num + 1)
-                        total_pages_with_visuals += 1
+                # 5. Đóng gói LangChain Document
+                doc = Document(
+                    page_content=text,
+                    metadata={
+                        "filename": metadata.get("filename", ""),
+                        "page": page_number,
+                        "fileurl": metadata.get("fileurl", ""),
+                        "course_name": metadata.get("course_name", ""),
+                    },
+                )
+                docs.append(doc)
 
-                        # Render trang ở độ phân giải 2x để đọc rõ chữ nhỏ trong sơ đồ
-                        mat = pymupdf.Matrix(2.0, 2.0)
-                        pix = page.get_pixmap(matrix=mat, alpha=False)
-                        img_data = pix.tobytes("png")
-
-                        with Image.open(io.BytesIO(img_data)) as image:
-                            description = await VisionProcessService.describe_image(image)
-
-                        if description == "error":
-                            logger.error("Page %d: Vision LLM encountered an error -> Skip Vision step for remaining pages.", page_num + 1)
-                            visual_content_error = True
-                        elif description:
-                            logger.info("Page %d: Vision LLM extracted useful visual context.", page_num + 1)
-                            text = f"{text}\n\n[Nội dung phân tích từ Hình ảnh/Sơ đồ]\n{description}".strip()
-                        else:
-                            logger.info("Page %d: Visual content is decorative only (SKIP_IMAGE) -> Ignored.", page_num + 1)
-
-                    # Kiểm tra độ dài tối thiểu lần cuối sau khi đã gộp cả Text + Table + Vision
-                    if len(text) < 20:
-                        logger.info("Page %d: Final content too short (< 20 chars) -> Skip.", page_num + 1)
-                        continue
-
-                    # 5. Đóng gói LangChain Document
-                    doc = Document(
-                        page_content=text,
-                        metadata={
-                            "filename": metadata.get("filename", ""),
-                            "page": page_num + 1,
-                            "fileurl": metadata.get("fileurl", ""),
-                            "course_name": metadata.get("course_name", "")
-                        }
-                    )
-                    docs.append(doc)
-
-                logger.info("Finished PDF: %d/%d valid pages extracted (Vision LLM calls: %d)", len(docs), total_pages, total_pages_with_visuals)
-                return docs
+            logger.info(
+                "Finished PDF: %d/%d valid pages extracted (Vision LLM calls: %d)",
+                len(docs),
+                total_pages,
+                total_pages_with_visuals,
+            )
+            return docs
 
         except Exception as e:
             logger.exception("Error processing PDF file %s: %s", file_path, str(e))

@@ -114,8 +114,8 @@ class send_message extends external_api {
             return $final_response;
         }
         
-        // Nếu thử 2 lần vẫn lỗi, trả về câu xin lỗi mặc định
-        return [
+        // Nếu thử 2 lần vẫn lỗi, trả về object chuẩn giống response của FastAPI
+        return (object)[
             "response" => "Xin lỗi, hiện tại tôi đang gặp chút khó khăn kỹ thuật khi tra cứu hệ thống. Bạn vui lòng thử lại sau nhé!"
         ];
     }
@@ -196,16 +196,22 @@ class send_message extends external_api {
 
             $response_object = self::call_fastapi_post($postdata);
 
-            // Tiêu đề cho cuộc trò chuyện mới được chatbot FastAPI server trả về với key 'new_conversation_title' 
-            // fallback: nếu không có thì lấy 30 ký tự đầu tiên của tin nhắn người dùng
+            // Tiêu đề cho cuộc trò chuyện mới được chatbot FastAPI server trả về với key 'new_conversation_title'
+            // fallback: nếu không có hoặc rỗng thì cắt an toàn UTF-8 lấy 40 ký tự đầu tiên của tin nhắn người dùng
             $new_title = '';
             if (isset($response_object->new_conversation_title)) {
-                $new_title = $response_object->new_conversation_title;
-            } else {
-                $new_title = preg_replace('/^\s+|\s+$/m', '', $message);
-                if (strlen($new_title) > 30) {
-                    $new_title = substr($new_title, 0, 30) . ' ...';
+                $new_title = trim(preg_replace('/\s+/', ' ', (string)$response_object->new_conversation_title));
+            }
+            if ($new_title === '') {
+                $clean_msg = trim(preg_replace('/\s+/', ' ', (string)$message));
+                if (\core_text::strlen($clean_msg) > 40) {
+                    $new_title = \core_text::substr($clean_msg, 0, 40) . '...';
+                } else {
+                    $new_title = $clean_msg !== '' ? $clean_msg : 'Cuộc trò chuyện mới';
                 }
+            }
+            if (\core_text::strlen($new_title) > 255) {
+                $new_title = \core_text::substr($new_title, 0, 252) . '...';
             }
             
             $newtitle = new \stdClass();
@@ -214,7 +220,7 @@ class send_message extends external_api {
             $newtitle->timecreated = $timecreated;
             $conversationid = $DB->insert_record('local_mychatbot_conversation_titles', $newtitle);
             // Chuẩn bị dữ liệu trả về cho JS trong trường hợp tạo cuộc trò chuyện mới
-            $newconversation = ['id' => $conversationid, 'title' => $title];
+            $newconversation = ['id' => $conversationid, 'title' => $new_title];
             // Lưu lịch sử chat
             $history = new \stdClass();
             $history->conversationid = $conversationid;

@@ -12,8 +12,11 @@ function local_mychatbot_before_standard_html_head() {
 function local_mychatbot_before_footer() {
     global $PAGE, $CFG, $USER, $COURSE;
     if (isloggedin() && !isguestuser()) {
+        $courseid = (!empty($PAGE->course->id) && (int)$PAGE->course->id > 1)
+            ? (int)$PAGE->course->id
+            : (!empty($COURSE->id) ? (int)$COURSE->id : 0);
 
-        echo   '<div id="chatbot-container" class="no-before no-after d-none" data-courseid="' . (int)$COURSE->id . '">
+        echo   '<div id="chatbot-container" class="no-before no-after d-none" data-courseid="' . $courseid . '">
                     <div id="sidebar-backdrop" class="d-none"></div>
                     <div id="chatbot-sidebar">
                         <div class="sidebar-header">

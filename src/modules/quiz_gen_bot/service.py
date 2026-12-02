@@ -31,7 +31,7 @@ class QuizGenService:
     def _build_structured_chain(prompt_template, method: str, strict: bool | None):
         llm = ChatGroq(
             model_name=LLM_MODEL_NAME,
-            temperature=0.2,
+            temperature=0.7,
             groq_api_key=GROQ_API_KEY,
         ).with_structured_output(
             GeneratedQuiz,

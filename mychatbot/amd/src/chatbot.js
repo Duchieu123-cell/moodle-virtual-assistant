@@ -4,6 +4,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var chatInput = null;
     var sendButton = null;
     var closeButton = null;
+    var expandButton = null;
     var chatbotIcon = null;
     var chatActionsButton = null;
     var chatActionsMenu = null;
@@ -25,6 +26,14 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var CONVERSATION_ENTER_MS = 280;
     var CONVERSATION_STAGGER_MS = 28;
     var CONVERSATION_MAX_STAGGER_ITEMS = 8;
+    // QUẢN LÝ KÉO THẢ CO DÃN KÍCH THƯỚC KHUNG CHATBOT (60fps Pointer Events + localStorage)
+    var PANEL_SIZE_STORAGE_KEY = 'local_mychatbot_panel_size_v1';
+    var MIN_MAIN_WIDTH = 340;
+    var MIN_PANEL_HEIGHT = 400;
+    var VIEWPORT_SAFE_MARGIN = 32;
+    var customPanelSize = null;
+    var isPanelExpanded = false;
+    var preExpandPanelSize = null;
 
     /**
      * Định dạng một Unix timestamp (tính bằng giây)
@@ -1085,6 +1094,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
         chatbotContainer.toggleClass('d-none');
         if (isHidden) {
+            syncPanelSizeForCurrentState();
             if (isCheckingStatus === false) {
                 checkChatbotStatus();
             }
@@ -2924,6 +2934,467 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }]);
     }
     /**
+     * Kiểm tra khung nhìn hiện tại có phải mobile (< 768px) hay không
+     * @returns {boolean}
+     */
+    function isMobileViewport() {
+        return (window.innerWidth || 0) < 768;
+    }
+
+    /**
+     * Trả về chiều rộng sidebar tương ứng với breakpoint desktop/tablet hiện tại
+     * @returns {number}
+     */
+    function getDesktopSidebarWidth() {
+        var vw = window.innerWidth || 0;
+        if (vw < 768) {
+            return 0;
+        }
+        return vw >= 1200 ? 245 : 220;
+    }
+
+    /**
+     * Kiểm tra sidebar lịch sử đang mở hay đóng
+     * @returns {boolean}
+     */
+    function isSidebarOpen() {
+        return Boolean(chatbotContainer && chatbotContainer.hasClass('sidebar-expanded'));
+    }
+
+    /**
+     * Kẹp kích thước khung chat trong phạm vi an toàn của viewport hiện tại
+     * @param {number|null} mainWidth - Chiều rộng vùng chat chính (không tính sidebar)
+     * @param {number|null} height - Chiều cao tổng của khung chat
+     * @param {boolean} sidebarOpen - Trạng thái mở của sidebar
+     * @returns {{mainWidth: number|null, height: number|null, totalWidth: number|null}}
+     */
+    function clampPanelSize(mainWidth, height, sidebarOpen) {
+        var vw = window.innerWidth || 1280;
+        var vh = window.innerHeight || 800;
+        var sidebarW = sidebarOpen ? getDesktopSidebarWidth() : 0;
+        var maxTotalW = Math.max(MIN_MAIN_WIDTH + sidebarW, vw - VIEWPORT_SAFE_MARGIN);
+        var maxMainW = Math.max(MIN_MAIN_WIDTH, maxTotalW - sidebarW);
+        var maxH = Math.max(MIN_PANEL_HEIGHT, vh - VIEWPORT_SAFE_MARGIN);
+
+        var clampedMainW = null;
+        if (typeof mainWidth === 'number' && !isNaN(mainWidth) && isFinite(mainWidth)) {
+            clampedMainW = Math.round(Math.min(Math.max(mainWidth, MIN_MAIN_WIDTH), maxMainW));
+        }
+
+        var clampedH = null;
+        if (typeof height === 'number' && !isNaN(height) && isFinite(height)) {
+            clampedH = Math.round(Math.min(Math.max(height, MIN_PANEL_HEIGHT), maxH));
+        }
+
+        return {
+            mainWidth: clampedMainW,
+            height: clampedH,
+            totalWidth: clampedMainW !== null ? clampedMainW + sidebarW : null
+        };
+    }
+
+    /**
+     * Đọc kích thước ưa thích đã lưu từ localStorage
+     * @returns {{mainWidth: number|null, height: number|null}|null}
+     */
+    function loadSavedPanelSize() {
+        try {
+            if (!window.localStorage) {
+                return null;
+            }
+            var raw = window.localStorage.getItem(PANEL_SIZE_STORAGE_KEY);
+            if (!raw) {
+                return null;
+            }
+            var parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') {
+                return null;
+            }
+            var mainW = typeof parsed.mainWidth === 'number' && isFinite(parsed.mainWidth) ? parsed.mainWidth : null;
+            var h = typeof parsed.height === 'number' && isFinite(parsed.height) ? parsed.height : null;
+            if (mainW === null && h === null) {
+                return null;
+            }
+            return { mainWidth: mainW, height: h };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /**
+     * Lưu (hoặc xóa) kích thước ưa thích vào localStorage
+     * @param {{mainWidth: number|null, height: number|null}|null} sizeObj
+     */
+    function savePanelSize(sizeObj) {
+        try {
+            if (!window.localStorage) {
+                return;
+            }
+            if (!sizeObj || (sizeObj.mainWidth === null && sizeObj.height === null)) {
+                window.localStorage.removeItem(PANEL_SIZE_STORAGE_KEY);
+                return;
+            }
+            window.localStorage.setItem(PANEL_SIZE_STORAGE_KEY, JSON.stringify({
+                mainWidth: sizeObj.mainWidth,
+                height: sizeObj.height
+            }));
+        } catch (e) {
+            // Bỏ qua nếu trình duyệt chặn localStorage (chế độ ẩn danh / quota)
+        }
+    }
+
+    /**
+     * Cập nhật icon & nhãn của nút phóng to/thu gọn nhanh trên header
+     */
+    function updateExpandButtonUI() {
+        if (!expandButton || !expandButton.length) {
+            return;
+        }
+        var icon = expandButton.find('i');
+        if (isPanelExpanded) {
+            if (icon.length) {
+                icon.removeClass('fa-expand').addClass('fa-compress');
+            }
+            expandButton.attr('title', 'Thu gọn khung chat').attr('aria-label', 'Thu gọn khung chat');
+        } else {
+            if (icon.length) {
+                icon.removeClass('fa-compress').addClass('fa-expand');
+            }
+            expandButton.attr('title', 'Phóng to khung chat').attr('aria-label', 'Phóng to khung chat');
+        }
+    }
+
+    /**
+     * Áp dụng kích thước lên #chatbot-container (tự bỏ inline size trên mobile hoặc khi về mặc định)
+     * @param {{mainWidth: number|null, height: number|null}|null} sizeObj
+     */
+    function applyPanelSize(sizeObj) {
+        if (!chatbotContainer || !chatbotContainer.length) {
+            return;
+        }
+        var el = chatbotContainer[0];
+        if (!el || !el.style) {
+            return;
+        }
+        if (isMobileViewport() || !sizeObj || (sizeObj.mainWidth === null && sizeObj.height === null)) {
+            el.style.removeProperty('width');
+            el.style.removeProperty('height');
+            return;
+        }
+        var clamped = clampPanelSize(sizeObj.mainWidth, sizeObj.height, isSidebarOpen());
+        if (clamped.totalWidth !== null) {
+            el.style.width = clamped.totalWidth + 'px';
+        } else {
+            el.style.removeProperty('width');
+        }
+        if (clamped.height !== null) {
+            el.style.height = clamped.height + 'px';
+        } else {
+            el.style.removeProperty('height');
+        }
+    }
+
+    /**
+     * Tính kích thước tối ưu cho chế độ phóng to nhanh
+     * @returns {{mainWidth: number, height: number}}
+     */
+    function getExpandedPanelSize() {
+        var vw = window.innerWidth || 1280;
+        var vh = window.innerHeight || 800;
+        var sidebarW = isSidebarOpen() ? getDesktopSidebarWidth() : 0;
+        var targetTotalW = Math.min(Math.round(vw * 0.9), 1120, vw - VIEWPORT_SAFE_MARGIN);
+        var targetMainW = Math.max(MIN_MAIN_WIDTH, targetTotalW - sidebarW);
+        var targetH = Math.min(Math.round(vh * 0.9), 860, vh - VIEWPORT_SAFE_MARGIN);
+        return { mainWidth: targetMainW, height: targetH };
+    }
+
+    /**
+     * Đồng bộ kích thước khung chat theo trạng thái hiện tại (phóng to / tùy chỉnh / mặc định / mobile)
+     */
+    function syncPanelSizeForCurrentState() {
+        if (isMobileViewport()) {
+            applyPanelSize(null);
+            return;
+        }
+        if (isPanelExpanded) {
+            applyPanelSize(getExpandedPanelSize());
+        } else if (customPanelSize) {
+            applyPanelSize(customPanelSize);
+        } else {
+            applyPanelSize(null);
+        }
+    }
+
+    /**
+     * Đặt lại kích thước khung chat về mặc định responsive (hiệu ứng trượt mượt)
+     */
+    function resetPanelSizeToDefault() {
+        isPanelExpanded = false;
+        preExpandPanelSize = null;
+        customPanelSize = null;
+        savePanelSize(null);
+        updateExpandButtonUI();
+        applyPanelSize(null);
+    }
+
+    /**
+     * Chuyển đổi nhanh giữa chế độ phóng to và kích thước trước đó
+     */
+    function toggleExpandPanel() {
+        if (isMobileViewport()) {
+            return;
+        }
+        if (isPanelExpanded) {
+            isPanelExpanded = false;
+            customPanelSize = preExpandPanelSize
+                ? { mainWidth: preExpandPanelSize.mainWidth, height: preExpandPanelSize.height }
+                : null;
+            preExpandPanelSize = null;
+            updateExpandButtonUI();
+            applyPanelSize(customPanelSize);
+        } else {
+            preExpandPanelSize = customPanelSize
+                ? { mainWidth: customPanelSize.mainWidth, height: customPanelSize.height }
+                : null;
+            isPanelExpanded = true;
+            updateExpandButtonUI();
+            applyPanelSize(getExpandedPanelSize());
+        }
+    }
+
+    /**
+     * Đảm bảo 3 tay cầm kéo thả tồn tại trong #chatbot-container (phòng trường hợp lib.php chưa cập nhật kịp)
+     */
+    function ensureResizeHandles() {
+        if (!chatbotContainer || !chatbotContainer.length) {
+            return;
+        }
+        if (chatbotContainer.find('.chatbot-resize-handle').length === 0) {
+            chatbotContainer.prepend(
+                '<div class="chatbot-resize-handle chatbot-resize-left" data-resize="left" role="separator" aria-orientation="vertical" aria-label="Kéo để thay đổi chiều rộng" title="Kéo để thay đổi chiều rộng (nhấp đúp để đặt lại)"></div>' +
+                '<div class="chatbot-resize-handle chatbot-resize-top" data-resize="top" role="separator" aria-orientation="horizontal" aria-label="Kéo để thay đổi chiều cao" title="Kéo để thay đổi chiều cao (nhấp đúp để đặt lại)"></div>' +
+                '<div class="chatbot-resize-handle chatbot-resize-top-left" data-resize="top-left" aria-label="Kéo để co dãn kích thước" title="Kéo để co dãn kích thước (nhấp đúp để đặt lại)"></div>'
+            );
+        }
+    }
+
+    /**
+     * Khởi tạo tính năng kéo thả co dãn 60fps bằng Pointer Events + requestAnimationFrame
+     */
+    function initResizablePanel() {
+        if (!chatbotContainer || !chatbotContainer.length) {
+            return;
+        }
+        ensureResizeHandles();
+        customPanelSize = loadSavedPanelSize();
+        updateExpandButtonUI();
+        syncPanelSizeForCurrentState();
+
+        var containerEl = chatbotContainer[0];
+        var rootEl = document.documentElement;
+        var cursorClassByDir = {
+            'left': 'cb-resizing-ew',
+            'top': 'cb-resizing-ns',
+            'top-left': 'cb-resizing-nwse'
+        };
+
+        var handles = containerEl && containerEl.querySelectorAll
+            ? containerEl.querySelectorAll('.chatbot-resize-handle')
+            : [];
+
+        Array.prototype.forEach.call(handles, function(handleEl) {
+            if (handleEl.getAttribute('data-resize-bound') === '1') {
+                return;
+            }
+            handleEl.setAttribute('data-resize-bound', '1');
+
+            var dragState = null;
+
+            var computeAndApplyFrame = function() {
+                if (!dragState) {
+                    return;
+                }
+                dragState.rafId = null;
+                var dir = dragState.dir;
+                var resizeW = dir === 'left' || dir === 'top-left';
+                var resizeH = dir === 'top' || dir === 'top-left';
+
+                var rawMainW = dragState.baseMainWidth;
+                if (resizeW) {
+                    var nextTotalW = dragState.startWidth + (dragState.startX - dragState.pendingX);
+                    rawMainW = nextTotalW - dragState.sidebarW;
+                }
+
+                var rawH = dragState.baseHeight;
+                if (resizeH) {
+                    rawH = dragState.startHeight + (dragState.startY - dragState.pendingY);
+                }
+
+                var clamped = clampPanelSize(rawMainW, rawH, dragState.sidebarOpen);
+                if (resizeW && clamped.totalWidth !== null) {
+                    containerEl.style.width = clamped.totalWidth + 'px';
+                }
+                if (resizeH && clamped.height !== null) {
+                    containerEl.style.height = clamped.height + 'px';
+                }
+                dragState.latestSize = {
+                    mainWidth: clamped.mainWidth,
+                    height: clamped.height
+                };
+            };
+
+            var finishDrag = function(e, cancelled) {
+                if (!dragState) {
+                    return;
+                }
+                if (dragState.rafId !== null && window.cancelAnimationFrame) {
+                    window.cancelAnimationFrame(dragState.rafId);
+                    dragState.rafId = null;
+                }
+                if (!cancelled && dragState.hasMoved) {
+                    computeAndApplyFrame();
+                }
+
+                try {
+                    if (handleEl.releasePointerCapture && e && typeof e.pointerId === 'number') {
+                        handleEl.releasePointerCapture(e.pointerId);
+                    }
+                } catch (err) {
+                    // Bỏ qua nếu pointer capture đã được giải phóng
+                }
+
+                chatbotContainer.removeClass('is-resizing');
+                handleEl.classList.remove('is-active');
+                if (rootEl && rootEl.classList) {
+                    rootEl.classList.remove('cb-resizing-active', 'cb-resizing-ew', 'cb-resizing-ns', 'cb-resizing-nwse');
+                }
+
+                var committed = !cancelled && dragState.hasMoved && dragState.latestSize
+                    ? dragState.latestSize
+                    : null;
+                dragState = null;
+
+                if (committed) {
+                    isPanelExpanded = false;
+                    preExpandPanelSize = null;
+                    updateExpandButtonUI();
+                    customPanelSize = committed;
+                    savePanelSize(customPanelSize);
+                }
+            };
+
+            handleEl.addEventListener('pointerdown', function(e) {
+                if (isMobileViewport()) {
+                    return;
+                }
+                if (e.pointerType === 'mouse' && e.button !== 0) {
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+
+                var rect = containerEl.getBoundingClientRect();
+                var sidebarOpen = isSidebarOpen();
+                var sidebarW = sidebarOpen ? getDesktopSidebarWidth() : 0;
+                var dir = handleEl.getAttribute('data-resize') || 'top-left';
+
+                // Bảo toàn trục còn lại nếu đang ở chế độ phóng to rồi kéo 1 cạnh đơn
+                var baseMainWidth = isPanelExpanded
+                    ? Math.max(MIN_MAIN_WIDTH, rect.width - sidebarW)
+                    : (customPanelSize ? customPanelSize.mainWidth : null);
+                var baseHeight = isPanelExpanded
+                    ? rect.height
+                    : (customPanelSize ? customPanelSize.height : null);
+
+                dragState = {
+                    pointerId: e.pointerId,
+                    dir: dir,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    pendingX: e.clientX,
+                    pendingY: e.clientY,
+                    startWidth: rect.width,
+                    startHeight: rect.height,
+                    sidebarOpen: sidebarOpen,
+                    sidebarW: sidebarW,
+                    baseMainWidth: baseMainWidth,
+                    baseHeight: baseHeight,
+                    rafId: null,
+                    hasMoved: false,
+                    latestSize: null
+                };
+
+                chatbotContainer.addClass('is-resizing');
+                handleEl.classList.add('is-active');
+                if (rootEl && rootEl.classList) {
+                    rootEl.classList.add('cb-resizing-active', cursorClassByDir[dir] || 'cb-resizing-nwse');
+                }
+                try {
+                    if (handleEl.setPointerCapture && typeof e.pointerId === 'number') {
+                        handleEl.setPointerCapture(e.pointerId);
+                    }
+                } catch (err) {
+                    // Fallback an toàn nếu môi trường không hỗ trợ pointer capture
+                }
+            });
+
+            handleEl.addEventListener('pointermove', function(e) {
+                if (!dragState || (typeof e.pointerId === 'number' && e.pointerId !== dragState.pointerId)) {
+                    return;
+                }
+                dragState.pendingX = e.clientX;
+                dragState.pendingY = e.clientY;
+                if (
+                    Math.abs(dragState.pendingX - dragState.startX) >= 2 ||
+                    Math.abs(dragState.pendingY - dragState.startY) >= 2
+                ) {
+                    dragState.hasMoved = true;
+                }
+                if (dragState.rafId === null) {
+                    dragState.rafId = window.requestAnimationFrame(computeAndApplyFrame);
+                }
+            });
+
+            handleEl.addEventListener('pointerup', function(e) {
+                finishDrag(e, false);
+            });
+
+            handleEl.addEventListener('pointercancel', function(e) {
+                finishDrag(e, true);
+            });
+
+            handleEl.addEventListener('dblclick', function(e) {
+                if (isMobileViewport()) {
+                    return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                resetPanelSizeToDefault();
+            });
+        });
+
+        if (expandButton && expandButton.length) {
+            expandButton.off('click.mychatbotExpand').on('click.mychatbotExpand', function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleExpandPanel();
+            });
+        }
+
+        // Tự động kẹp kích thước khi cửa sổ trình duyệt thay đổi kích cỡ
+        var windowResizeRaf = null;
+        $(window).off('resize.mychatbotResize').on('resize.mychatbotResize', function() {
+            if (windowResizeRaf !== null) {
+                return;
+            }
+            windowResizeRaf = window.requestAnimationFrame(function() {
+                windowResizeRaf = null;
+                syncPanelSizeForCurrentState();
+            });
+        });
+    }
+
+    /**
      * Initialize the chatbot (khởi tạo chatbot, gán event listeners, v.v.)
      */
     var init = function() {
@@ -2933,6 +3404,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             chatInput = $('#chat-input');
             sendButton = $('#send-btn');
             closeButton = $('#chatbot-close-btn');
+            expandButton = $('#chatbot-expand-btn');
             chatActionsButton = $('#chat-actions-btn');
             chatActionsMenu = $('#chat-actions-menu');
             sidebar= $('#chatbot-sidebar');
@@ -2954,6 +3426,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             ) {
                 return;
             }
+            initResizablePanel();
             setTimeout(function() {
                 autoGrowTextarea(chatInput[0], true);
             }, 0);
@@ -3014,6 +3487,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 sidebarContent.addClass('d-none');
                 chatbotContainer.removeClass('sidebar-expanded');
                 $('#sidebar-backdrop').addClass('d-none');
+                syncPanelSizeForCurrentState();
             };
 
             sidebarToggleBtn.off('click').on('click', function(e) {
@@ -3040,6 +3514,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         sidebarEmpty.addClass('d-none');
                         sidebarContent.removeClass('d-none');
                     }
+                    syncPanelSizeForCurrentState();
                 }
             });
 

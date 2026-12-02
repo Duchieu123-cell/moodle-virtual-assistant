@@ -17,6 +17,9 @@ function local_mychatbot_before_footer() {
             : (!empty($COURSE->id) ? (int)$COURSE->id : 0);
 
         echo   '<div id="chatbot-container" class="no-before no-after d-none" data-courseid="' . $courseid . '">
+                    <div class="chatbot-resize-handle chatbot-resize-left" data-resize="left" role="separator" aria-orientation="vertical" aria-label="Kéo để thay đổi chiều rộng" title="Kéo để thay đổi chiều rộng (nhấp đúp để đặt lại)"></div>
+                    <div class="chatbot-resize-handle chatbot-resize-top" data-resize="top" role="separator" aria-orientation="horizontal" aria-label="Kéo để thay đổi chiều cao" title="Kéo để thay đổi chiều cao (nhấp đúp để đặt lại)"></div>
+                    <div class="chatbot-resize-handle chatbot-resize-top-left" data-resize="top-left" aria-label="Kéo để co dãn kích thước" title="Kéo để co dãn kích thước (nhấp đúp để đặt lại)"></div>
                     <div id="sidebar-backdrop" class="d-none"></div>
                     <div id="chatbot-sidebar">
                         <div class="sidebar-header">
@@ -59,6 +62,9 @@ function local_mychatbot_before_footer() {
                                 </div>
                             </div>
                             <div class="chat-header-side chat-header-side-right">
+                                <button type="button" id="chatbot-expand-btn" class="btn btn-icon-circle" title="Phóng to khung chat" aria-label="Phóng to khung chat">
+                                    <i class="fa-solid fa-expand m-0"></i>
+                                </button>
                                 <button id="chatbot-close-btn" class="btn btn-icon-circle" title="Đóng chatbot">
                                     <i class="icon fa fa-xmark fa-fw m-0"></i>
                                 </button>

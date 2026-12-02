@@ -115,7 +115,7 @@ class AssignReminderService():
             chain = (
                 PROMPT_REMINDER_ASSIGNMENT |
                 ChatGroq(
-                    model_name="qwen/qwen3.6-27b",
+                    model_name="openai/gpt-oss-20b",
                     temperature=0,
                     groq_api_key=GROQ_API_KEY
                 ) |

@@ -142,6 +142,7 @@ Moodle_VirtualAssistant_BE/
 │       ├── vector_database/         # Hybrid Search (Pinecone + Elasticsearch + CrossEncoder + synonyms)
 │       └── vision_processor/        # Phân tích hình ảnh/sơ đồ trên slide/giáo trình qua Groq Vision
 ├── mychatbot/                       # Bản sao tham chiếu plugin Moodle 4.5.x (local_mychatbot)
+├── compose.yaml                     # Cấu hình Docker Compose (bind mount src/ + volumes cache model & SQLite)
 ├── Dockerfile
 ├── requirements.txt
 └── README.md
@@ -191,14 +192,20 @@ Sau khi khởi động thành công, truy cập tài liệu OpenAPI tương tác
 
 > **Lưu ý khi khởi động**: Quá trình import `src.main` sẽ khởi tạo singleton `VectorDatabaseSingleton` và `IntentClassifierSingleton` (tải mô hình HuggingFace embedding, Cross-Encoder reranker, MiniLM và kiểm tra kết nối Pinecone/Elasticsearch), nên lần khởi chạy đầu tiên sẽ cần thời gian tải model.
 
-### 4. Chạy bằng Docker
+### 4. Chạy bằng Docker (Docker Compose — Khuyến nghị)
+
+Tạo file `.env.docker` (với `ES_URL=http://host.docker.internal:9200` nếu Elasticsearch chạy trên máy host), sau đó chạy **1 lần duy nhất**:
 
 ```bash
-docker build -t moodle-va-backend .
-docker run -d --name moodle-va-backend -p 8000:8000 --env-file .env moodle-va-backend
+docker compose up -d --build
 ```
 
-*(Nếu Elasticsearch chạy trên máy host ngoài container, cấu hình `ES_URL=http://host.docker.internal:9200` trong file env của container).*
+Cấu hình trong `compose.yaml` đã gắn:
+- **Bind mount `./src:/code/src`**: Khi sửa code Python trong `src/` trên VS Code, bạn **không cần xóa container hay `docker build` lại** — chỉ cần bấm **1 nút Restart (↻)** trên Docker Desktop (hoặc mở dòng `command` `--reload` trong `compose.yaml` nếu muốn tự reload mỗi khi lưu file).
+- **Named volume `hf_cache:/root/.cache/huggingface`**: Giữ vĩnh viễn ~1.65 GB model HuggingFace giữa các lần restart/rebuild.
+- **Named volume `ingest_files:/code/files`**: Lưu bền vững hàng đợi SQLite (`ingest_jobs.db`) và file staging.
+
+Khi thay đổi `.env.docker`: chạy `docker compose up -d`. Khi thêm/sửa thư viện trong `requirements.txt` hoặc `Dockerfile`: chạy `docker compose up -d --build`.
 
 ### 5. Huấn luyện lại & Đánh giá Intent Classifier (tùy chọn)
 

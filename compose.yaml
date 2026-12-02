@@ -1,0 +1,30 @@
+services:
+  fastapi-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fastapi-app:latest
+    container_name: fastapi-app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.docker
+    volumes:
+      # Đồng bộ trực tiếp code Python từ VS Code vào container (không cần docker build khi sửa src/)
+      - ./src:/code/src
+      # Giữ bền vững cache ~1.65GB model HuggingFace giữa các lần restart / recreate / rebuild
+      - hf_cache:/root/.cache/huggingface
+      # Lưu bền vững SQLite ingest_jobs.db & file staging trên Linux ext4 (an toàn cho SQLite WAL)
+      - ingest_files:/code/files
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Chế độ A (mặc định — khuyến nghị cho app AI/ML nặng):
+    # Sửa xong các file trên VS Code -> bấm 1 nút Restart (↻) trên Docker Desktop để áp dụng code mới.
+    # Nếu muốn Chế độ B (tự động reload mỗi khi bấm Ctrl+S trong src/), bỏ dấu '#' ở 2 dòng command bên dưới:
+    # command: >
+    #   sh -c "exec uvicorn src.main:app --host 0.0.0.0 --port ${PORT:-8000} --reload --reload-dir /code/src"
+    restart: "no"
+
+volumes:
+  hf_cache:
+  ingest_files:

@@ -177,7 +177,7 @@ class RagService:
 
         # 2.2. Lọc lại retrieved_docs chỉ giữ những doc có ID trong chosen_ids
         retrieved_docs = [
-            retrieved_docs[i.id] for i in chosen_ids if i.id < len(retrieved_docs)
+            retrieved_docs[i.id] for i in chosen_ids if 0 <= i.id < len(retrieved_docs)
         ]
 
         # Trường hợp này xảy ra khi không có doc nào lọc ra sau bước chọn lọc bằng prompt
@@ -190,8 +190,17 @@ class RagService:
         context = ""
         fileinfos = []
         for i, doc in enumerate(retrieved_docs):
-            filename: str = doc.metadata.get("filename")
-            page = int(doc.metadata.get("page"))
+            metadata = doc.metadata or {}
+            filename: str = (
+                _clamp_text(str(metadata.get("filename") or "Tài liệu"), MOODLE_WEB_REF_MAX_LEN)
+                or "Tài liệu"
+            )
+            raw_page = metadata.get("page")
+            try:
+                page = int(raw_page) if raw_page is not None else 0
+            except (TypeError, ValueError):
+                page = 0
+            fileurl: str = str(metadata.get("fileurl") or "").strip()
 
             # Format context rõ ràng hơn để LLM dễ đọc
             context += (
@@ -199,15 +208,16 @@ class RagService:
                 f"Content: {doc.page_content}\n\n"
             )
 
-            fileinfo = {
-                "filename": filename,
-                "fileurl": doc.metadata.get("fileurl"),
-                "pagenumber": page,
-            }
+            if fileurl:
+                fileinfo = {
+                    "filename": filename,
+                    "fileurl": fileurl,
+                    "pagenumber": page,
+                }
 
-            # Tránh trùng lặp file info hiển thị cho user
-            if fileinfo not in fileinfos:
-                fileinfos.append(fileinfo)
+                # Tránh trùng lặp file info hiển thị cho user
+                if fileinfo not in fileinfos:
+                    fileinfos.append(fileinfo)
 
         logger.debug("Final context for RAG:\n%s", context)
         

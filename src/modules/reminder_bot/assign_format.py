@@ -23,7 +23,7 @@ Mình đề xuất thực hiện theo thứ tự sau: assignment_name -> assignm
 """
 
 recommend_format_1_2 = """
-Hiện tại, bài tập lớn assignment_name đang trong tình trạng khẩn cấp, hạn chót là assignment_deadline_at. Hãy ưu tiên hoàn thành ssignment_name nhé.
+Hiện tại, bài tập lớn assignment_name đang trong tình trạng khẩn cấp, hạn chót là assignment_deadline_at. Hãy ưu tiên hoàn thành assignment_name nhé.
 """
 
 recommend_format_2 = """

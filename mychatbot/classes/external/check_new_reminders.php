@@ -26,7 +26,7 @@ class check_new_reminders extends external_api {
         if (!empty($last)) {
             $timeelapsed = $last ? (time() - $last->timecreated) : $quiz_cooldown + 1;
 
-            if ($timeelapsed > $quiz_cooldown || $last->latest === 1) {
+            if ($timeelapsed > $quiz_cooldown || (int)$last->latest === 1) {
                 $quiz += 1;
             }
         }

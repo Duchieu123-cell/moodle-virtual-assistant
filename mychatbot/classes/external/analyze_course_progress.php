@@ -404,13 +404,22 @@ class analyze_course_progress extends external_api {
         ];
 
         // 8. Gọi FastAPI /analyze/course.
+        $json_payload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($json_payload === false || $json_payload === '') {
+            throw new \moodle_exception('JSON Encode Error: ' . json_last_error_msg());
+        }
+
         $fastapi_url = rtrim($base_url, '/') . '/analyze/course';
         $ch = \curl_init();
         \curl_setopt($ch, CURLOPT_URL, $fastapi_url);
         \curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         \curl_setopt($ch, CURLOPT_POST, 1);
-        \curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
-        \curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        \curl_setopt($ch, CURLOPT_POSTFIELDS, $json_payload);
+        \curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json; charset=utf-8',
+            'Content-Length: ' . strlen($json_payload),
+            'Expect:',
+        ]);
         \curl_setopt($ch, CURLOPT_TIMEOUT, 45);
 
         $raw_response = \curl_exec($ch);

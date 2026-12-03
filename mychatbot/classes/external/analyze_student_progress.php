@@ -168,7 +168,7 @@ class analyze_student_progress extends external_api {
             // Lấy tối đa 5 câu hỏi làm sai/một phần trong lần làm bài hoàn thành gần nhất (nếu điểm < 75%)
             $wrong_topics = [];
             if ($latest_finished && ($pct_val === null || $pct_val < 75.0)) {
-                $wrong_sql = "SELECT DISTINCT qst.id, qst.name, qst.questiontext
+                $wrong_sql = "SELECT DISTINCT qst.id, qst.name, qst.questiontext, qa.slot
                                 FROM {question_attempts} qa
                                 JOIN {question} qst ON qst.id = qa.questionid
                                 JOIN {question_attempt_steps} qas ON qas.questionattemptid = qa.id
@@ -177,9 +177,13 @@ class analyze_student_progress extends external_api {
                             ORDER BY qa.slot ASC";
                 $wrong_recs = $DB->get_records_sql($wrong_sql, ['usageid' => $latest_finished->uniqueid], 0, 5);
                 foreach ($wrong_recs as $wr) {
-                    $clean_txt = trim(preg_replace('/\s+/', ' ', strip_tags($wr->questiontext ?: $wr->name)));
+                    $raw_txt = \fix_utf8((string)($wr->questiontext ?: $wr->name));
+                    $decoded = html_entity_decode(strip_tags($raw_txt), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                    $decoded = \fix_utf8($decoded);
+                    $clean_txt = preg_replace('/[\s\x{00A0}]+/u', ' ', $decoded);
+                    $clean_txt = trim($clean_txt !== null ? $clean_txt : $decoded);
                     if ($clean_txt !== '') {
-                        $wrong_topics[] = mb_substr($clean_txt, 0, 180);
+                        $wrong_topics[] = \core_text::substr($clean_txt, 0, 180);
                     }
                 }
             }
@@ -324,13 +328,22 @@ class analyze_student_progress extends external_api {
             'previous_snapshots' => $previous_snapshots,
         ];
 
+        $json_payload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($json_payload === false || $json_payload === '') {
+            throw new \moodle_exception('JSON Encode Error: ' . json_last_error_msg());
+        }
+
         $fastapi_url = rtrim($base_url, '/') . '/analyze/student';
         $ch = \curl_init();
         \curl_setopt($ch, CURLOPT_URL, $fastapi_url);
         \curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         \curl_setopt($ch, CURLOPT_POST, 1);
-        \curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
-        \curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        \curl_setopt($ch, CURLOPT_POSTFIELDS, $json_payload);
+        \curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json; charset=utf-8',
+            'Content-Length: ' . strlen($json_payload),
+            'Expect:',
+        ]);
         \curl_setopt($ch, CURLOPT_TIMEOUT, 45);
 
         $raw_response = \curl_exec($ch);

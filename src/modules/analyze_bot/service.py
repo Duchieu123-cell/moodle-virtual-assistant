@@ -76,9 +76,13 @@ class AnalyzeService:
             if isinstance(res, Exception) or not res:
                 continue
             for doc in res:
-                filename = str(doc.metadata.get("filename", ""))
-                fileurl = str(doc.metadata.get("fileurl", ""))
-                page = int(doc.metadata.get("page", 1))
+                filename = str(doc.metadata.get("filename") or "").strip()
+                fileurl = str(doc.metadata.get("fileurl") or "").strip()
+                raw_page = doc.metadata.get("page")
+                try:
+                    page = int(raw_page) if raw_page is not None else 1
+                except (TypeError, ValueError):
+                    page = 1
                 if not filename or (filename, page) in seen_pages:
                     continue
                 seen_pages.add((filename, page))

@@ -22,6 +22,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     // QUẢN LÝ CHUYỂN CẢNH CUỘC HỘI THOẠI (chống giật & chống race condition)
     var conversationSwitchToken = 0;
     var conversationSwitchTimers = [];
+    // QUẢN LÝ PHIÊN QUIZ STUDY HUB (hủy callback AJAX trễ khi user chuyển màn hình)
+    var quizHubSessionToken = 0;
     var CONVERSATION_EXIT_MS = 150;
     var CONVERSATION_ENTER_MS = 280;
     var CONVERSATION_STAGGER_MS = 28;
@@ -108,9 +110,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Hủy toàn bộ timer chuyển cảnh đang chờ
+     * Hủy toàn bộ timer chuyển cảnh đang chờ và vô hiệu hóa callback Quiz Study Hub cũ
      */
     function clearSwitchTimers() {
+        quizHubSessionToken++;
         conversationSwitchTimers.forEach(function(id) {
             clearTimeout(id);
         });
@@ -687,223 +690,865 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
     }
     /**
-     * Cập nhật giao diện nút Thêm/Xóa
-     * @param {jQuery} btn - Đối tượng nút jQuery
-     * @param {string} action - hành động hiện tại ('add', 'delete' hoặc 'replace')
+     * Kiểm tra phiên Quiz Study Hub hiện tại còn đang hiển thị trong chatWindow hay không
+     * @param {jQuery} hub
+     * @param {number} token
+     * @returns {boolean}
      */
-    function updateSuggestionButtonUI(btn, action) {
-        if (action === "delete") {
-            if (btn.hasClass('btn-add-calendar')) {
-                btn.removeClass('btn-add-calendar').addClass('btn-delete-calendar');
-                btn.text('🗑️ Xóa khỏi lịch');
-                btn.data('action', 'delete');
-            } else if (btn.hasClass('btn-replace-calendar')) {
-                btn.removeClass('btn-replace-calendar').addClass('btn-delete-calendar');
-                btn.text('🗑️ Xóa khỏi lịch');
-                btn.data('action', 'delete');
-            } else if (btn.hasClass('btn-delete-calendar')) {
-                // Đã là nút xóa rồi, không cần thay đổi
-            } else {
-                btn.addClass('btn-delete-calendar');
-                btn.text('🗑️ Xóa khỏi lịch');
-                btn.data('action', 'delete');
+    function isQuizHubActive(hub, token) {
+        return Boolean(
+            token === quizHubSessionToken &&
+            hub &&
+            hub.length &&
+            chatWindow &&
+            chatWindow.length &&
+            hub.closest('#chat-window').length > 0
+        );
+    }
+
+    /**
+     * Định dạng thời gian ngắn gọn kiểu Việt Nam (VD: "14:35 03/12")
+     * @param {number} timestampInSeconds
+     * @returns {string}
+     */
+    function formatShortVnDateTime(timestampInSeconds) {
+        const d = new Date((Number(timestampInSeconds) || getCurrentTime()) * 1000);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mon = String(d.getMonth() + 1).padStart(2, '0');
+        return `${hh}:${mm} ${dd}/${mon}`;
+    }
+
+    /**
+     * Tách Unix timestamp (giây) thành các phần của Mini Calendar Date Tile
+     * @param {number} timestampInSeconds
+     * @returns {{weekday: string, dateStr: string, timeStr: string}}
+     */
+    function formatCalendarTileParts(timestampInSeconds) {
+        const d = new Date((Number(timestampInSeconds) || getCurrentTime()) * 1000);
+        const weekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mon = String(d.getMonth() + 1).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const min = String(d.getMinutes()).padStart(2, '0');
+        return {
+            weekday: weekdays[d.getDay()],
+            dateStr: `${dd}/${mon}`,
+            timeStr: `${hh}:${min}`
+        };
+    }
+
+    /**
+     * Tính nhãn đếm ngược tương đối từ chuỗi hạn đóng "HH:MM dd/mm/yyyy"
+     * @param {string} deadlineStr
+     * @returns {string}
+     */
+    function formatRelativeDeadline(deadlineStr) {
+        const match = String(deadlineStr || '').match(/^(\d{1,2}):(\d{2})\s+(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (!match) {
+            return '';
+        }
+        const target = new Date(
+            parseInt(match[5], 10),
+            parseInt(match[4], 10) - 1,
+            parseInt(match[3], 10),
+            parseInt(match[1], 10),
+            parseInt(match[2], 10),
+            0,
+            0
+        );
+        const diffMs = target.getTime() - Date.now();
+        if (isNaN(diffMs)) {
+            return '';
+        }
+        const diffMin = Math.floor(diffMs / 60000);
+        if (diffMin <= 0) {
+            return 'Sắp đóng';
+        }
+        if (diffMin < 60) {
+            return `Còn ${diffMin} phút`;
+        }
+        const diffHours = Math.floor(diffMin / 60);
+        const remMin = diffMin % 60;
+        if (diffHours < 24) {
+            return remMin > 0 ? `Còn ${diffHours}g ${remMin}p` : `Còn ${diffHours} giờ`;
+        }
+        const diffDays = Math.floor(diffHours / 24);
+        const remHours = diffHours % 24;
+        if (diffDays < 7 && remHours > 0) {
+            return `Còn ${diffDays} ngày ${remHours}g`;
+        }
+        return `Còn ${diffDays} ngày`;
+    }
+
+    /**
+     * Phân tích chuỗi formatted_quizzes[].content thành thông tin có cấu trúc để hiển thị card
+     * @param {string} rawContent
+     * @returns {{quizName: string, courseName: string, deadlineText: string, relativeText: string}}
+     */
+    function parseQuizReminderContent(rawContent) {
+        const cleaned = String(rawContent || '').trim();
+        const pattern = /^[-•*]?\s*(.+?)\s+(?:của|thuộc)\s+khóa\s+(.+?)\s+sẽ\s+(?:kết thúc vào|đóng lúc)\s+(\d{1,2}:\d{2}\s+\d{1,2}\/\d{1,2}\/\d{4})\.?\s*$/i;
+        const match = cleaned.match(pattern);
+        if (match) {
+            const deadlineText = match[3].trim();
+            return {
+                quizName: match[1].trim(),
+                courseName: match[2].trim(),
+                deadlineText: deadlineText,
+                relativeText: formatRelativeDeadline(deadlineText)
+            };
+        }
+        return {
+            quizName: cleaned.replace(/^[-•*]\s*/, ''),
+            courseName: '',
+            deadlineText: '',
+            relativeText: ''
+        };
+    }
+
+    /**
+     * Tạo skeleton shimmer gọn cho từng khu vực đang tải trong Quiz Study Hub
+     * @param {number} count
+     * @returns {string}
+     */
+    function createHubSkeleton(count = 2) {
+        let html = '';
+        for (let i = 0; i < count; i++) {
+            html += `
+                <div class="qrh-skeleton-card" aria-busy="true">
+                    <div class="qrh-skeleton-line w-40"></div>
+                    <div class="qrh-skeleton-line w-85"></div>
+                    <div class="qrh-skeleton-line w-65"></div>
+                </div>`;
+        }
+        return html;
+    }
+
+    /**
+     * Dựng danh sách PDF Resource Chips gom trang theo từng tên file
+     * @param {Array} fileinfos
+     * @returns {jQuery|null}
+     */
+    function buildPdfChips(fileinfos) {
+        if (!Array.isArray(fileinfos) || fileinfos.length === 0) {
+            return null;
+        }
+        const filesByName = new Map();
+        fileinfos.forEach(function(fileinfo) {
+            if (!fileinfo || !fileinfo.filename) {
+                return;
             }
-        } else if (action === "add") {
-            btn.removeClass('btn-delete-calendar').addClass('btn-add-calendar');
-            btn.text('📅 Thêm vào lịch');
-            btn.data('action', 'add');
-        } else if (action === "replace") {
-            btn.addClass('btn-replace-calendar');
-            btn.text('📅 Thay thế lịch cũ');
-            btn.data('action', 'replace');
+            if (!filesByName.has(fileinfo.filename)) {
+                filesByName.set(fileinfo.filename, []);
+            }
+            filesByName.get(fileinfo.filename).push(fileinfo);
+        });
+        if (filesByName.size === 0) {
+            return null;
         }
 
-        btn.prop('disabled', false);
-    }
-    /**
-     * Hiển thị thẻ gợi ý làm Quiz
-     * @param {string} title - tiêu đề của nhóm gợi ý
-     * @param {Array} suggestions - danh sách gợi ý quiz
-     * @param {number} timestamp - timestamp của nhắc nhở quiz
-     */
-    function showQuizSuggestion(title, suggestions, timestamp = null) {
-        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
-        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
-        const botMessageContent = $('<div>').addClass('bot-message');
+        const section = $('<div>').addClass('qrh-pdf-section');
+        section.append(
+            $('<div>')
+                .addClass('qrh-pdf-label')
+                .html('<i class="fa-solid fa-paperclip"></i> Tài liệu PDF tham khảo')
+        );
+        const chipsWrap = $('<div>').addClass('qrh-pdf-chips');
 
-        botMessageContent.html(`<div class="quiz-suggestion-title">${title}</div>`);
-
-        for (let i = 0; i < suggestions.length; i++) {
-            let suggestion = suggestions[i];
-
-            // Format thời gian (Sử dụng hàm formatTimestamp có sẵn)
-            let timeString = formatTimestamp(suggestion.suggestedtime);
-
-            // Tạo HTML cho thẻ
-            let card = $('<div>').addClass('quiz-suggestion-card');
-            // Xác định trạng thái nút dựa trên 'accepted'
-            let action = "add"; // Mặc định là thêm
-            if (suggestion.accepted === 1) {
-                action = "delete"; // Đã thêm rồi, bây giờ là xóa
-            } else if (suggestion.exists) {
-                action = "replace"; // Đã có sự kiện khác, bây giờ là thay thế
-            }
-            let cardContent = `
-                <span class="suggestion-content">
-                    - Thực hiện ${suggestion.quizname} vào lúc
-                    <span class="suggestion-time">${timeString}.</span>
-                </span>
-                <button class="action-calendar-btn" data-id="${suggestion.id}">
-                </button>`;
-            card.html(cardContent);
-            const btn = card.find('.action-calendar-btn');
-
-            // Khởi tạo nút
-            updateSuggestionButtonUI(btn, action);
-
-            // Xử lý sự kiện click chung
-            btn.on('click', function() {
-                let clickedBtn = $(this);
-                let action = clickedBtn.data('action');
-                let suggestionId = clickedBtn.data('id');
-
-                // Disable nút để tránh click đúp
-                clickedBtn.prop('disabled', true).text('⏳ Đang thêm...');
-
-                // gọi API để thêm hoặc xóa sự kiện vào lịch
-                if (action === 'add') {
-                    ajax.call([{
-                        methodname: 'local_mychatbot_add_calendar_quiz_event',
-                        args: { suggestionid: suggestionId },
-                        done: function(response) {
-                            if (response.status === 'success') {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'success'
-                                });
-                                updateSuggestionButtonUI(clickedBtn, "delete"); // chuyển sang nút xóa
-                            } else {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'warning'
-                                });
-                                // Trường hợp warning (đã thêm rồi)
-                                updateSuggestionButtonUI(clickedBtn, "delete"); // Cũng coi như đã thêm
-                            }
-                        },
-                        fail: function(ex) {
-                            // Thất bại: reset lại về nút thêm
-                            notification.exception(ex);
-                            updateSuggestionButtonUI(clickedBtn, "add");
-                        }
-                    }]);
-                } else if (action === 'delete') {
-                    ajax.call([{
-                        methodname: 'local_mychatbot_delete_calendar_quiz_event',
-                        args: { suggestionid: suggestionId },
-                        done: function(response) {
-                            if (response.status === 'success') {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'success'
-                                });
-                                updateSuggestionButtonUI(clickedBtn, "add"); // chuyển sang nút thêm
-                            } else {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'warning'
-                                });
-                                updateSuggestionButtonUI(clickedBtn, "add");
-                            }
-                        },
-                        fail: function(ex) {
-                            // Thất bại: reset lại về nút xóa
-                            notification.exception(ex);
-                            updateSuggestionButtonUI(clickedBtn, "delete");
-                        }
-                    }]);
-                } else if (action === 'replace') {
-                    ajax.call([{
-                        methodname: 'local_mychatbot_replace_calendar_quiz_event',
-                        args: { suggestionid: suggestionId },
-                        done: function(response) {
-                            if (response.status === 'success') {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'success'
-                                });
-                                updateSuggestionButtonUI(clickedBtn, "delete"); // chuyển sang nút xóa
-                            } else {
-                                notification.addNotification({
-                                    message: response.message,
-                                    type: 'warning'
-                                });
-                                // Trường hợp warning (đã thay thế rồi)
-                                updateSuggestionButtonUI(clickedBtn, "delete");
-                            }
-                        },
-                        fail: function(ex) {
-                            // Thất bại: reset lại về nút thay thế
-                            notification.exception(ex);
-                            updateSuggestionButtonUI(clickedBtn, "replace");
-                        }
-                    }]);
+        filesByName.forEach(function(pages, filename) {
+            pages.sort(function(a, b) {
+                return Number(a.pagenumber) - Number(b.pagenumber);
+            });
+            const uniquePages = [];
+            pages.forEach(function(p) {
+                const num = Number(p.pagenumber);
+                if (!isNaN(num) && num > 0 && uniquePages.indexOf(num) === -1) {
+                    uniquePages.push(num);
                 }
             });
-            botMessageContent.append(card);
-        }
-        const formattedTime = formatTimestamp(timestamp || getCurrentTime());
-        const botTimestamp = $('<div>').addClass('timestamp').text(formattedTime);
+            const pageLabel = uniquePages.length > 0 ? `Tr. ${uniquePages.join(', ')}` : 'PDF';
+            const fileUrl = pages[0].fileurl || '#';
+            const chip = $('<a>')
+                .addClass('qrh-pdf-chip')
+                .attr('href', fileUrl)
+                .attr('target', '_blank')
+                .attr('rel', 'noopener noreferrer')
+                .attr('title', `${filename} (${pageLabel})`);
+            chip.append($('<i>').addClass('fa-solid fa-file-pdf'));
+            chip.append($('<span>').addClass('qrh-pdf-name').text(filename));
+            chip.append($('<span>').addClass('qrh-page-pill').text(pageLabel));
+            chipsWrap.append(chip);
+        });
 
-        botMessageContent.append(botTimestamp);
-        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-        appendMessage(botMessageWrapper, true);
+        section.append(chipsWrap);
+        return section;
     }
-    /**
-     * Hiển thị nhắc nhở quiz
-     * @param {string} text - Nội dung
-     * @param {Array} formatted_quizzes - Danh sách quiz đã định dạng
-     * @param {number} timestamp - (Tùy chọn) Timestamp (giây) để hiển thị
-     */
-    function showQuizReminder(text, formatted_quizzes, timestamp = null) {
-        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
-        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
-        const botMessageContent = $('<div>').addClass('bot-message');
-        const lines = text.split('\n');
-        // loại bỏ các phần tử rỗng ''
-        const filteredLines = lines.filter(line => line.trim() !== '');
-        let finalHtml = '';
 
-        for (let i = 0; i < filteredLines.length; i++) {
-            let currentLine = filteredLines[i];
-            finalHtml += `<div class="reminder-normal-text">${currentLine}</div>`;
-            if (i === 0) {
-                for (let j = 0; j < formatted_quizzes.length; j++) {
-                    let quiz = formatted_quizzes[j];
-                    let link = `${M.cfg.wwwroot}/mod/quiz/view.php?id=${quiz.course_module_id}`;
-                    let processedLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">(&#9656;)</a>`;
-                    let quiz_link = `<span class="reminder-item-link">${processedLink}</span>`;
-                    if (quiz.severity_level == 1) {
-                        finalHtml += `<div class="reminder-item prio-red">${quiz.content} ${quiz_link}</div>`;
-                    }
-                    else if (quiz.severity_level == 0) {
-                        finalHtml += `<div class="reminder-item prio-orange">${quiz.content} ${quiz_link}</div>`;
-                    }
-                    else {
-                        finalHtml += `<div class="reminder-item">${quiz.content} ${quiz_link}</div>`;
-                    }
-                }
-            }
+    /**
+     * Chuyển đổi tab hiển thị trong Quiz Study Hub
+     * @param {jQuery} hub
+     * @param {string} tabKey - 'all' | 'reminders' | 'schedule' | 'docs'
+     * @param {boolean} shouldScroll
+     */
+    function switchQuizHubTab(hub, tabKey, shouldScroll = false) {
+        if (!hub || !hub.length) {
+            return;
+        }
+        const state = hub.data('qrhState');
+        if (state) {
+            state.activeTab = tabKey;
         }
 
-        botMessageContent.html(finalHtml);
+        hub.find('.qrh-tab').each(function() {
+            const $btn = $(this);
+            const isActive = $btn.data('tab') === tabKey;
+            $btn.toggleClass('is-active', isActive).attr('aria-selected', isActive ? 'true' : 'false');
+        });
 
-        const formattedTime = formatTimestamp(timestamp || getCurrentTime());
-        const botTimestamp = $('<div>').addClass('timestamp').text(formattedTime);
+        hub.find('.qrh-section').each(function() {
+            const $sec = $(this);
+            const secKey = $sec.data('section');
+            const show = (tabKey === 'all' || secKey === tabKey);
+            if (show) {
+                $sec.removeClass('is-hidden');
+                if (!prefersReducedMotion()) {
+                    $sec.removeClass('is-entering');
+                    // Trigger reflow nhẹ để phát lại animation chuyển tab
+                    if ($sec[0]) {
+                        void $sec[0].offsetWidth;
+                    }
+                    $sec.addClass('is-entering');
+                }
+            } else {
+                $sec.addClass('is-hidden').removeClass('is-entering');
+            }
+        });
 
-        botMessageContent.append(botTimestamp);
-        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-        appendMessage(botMessageWrapper, true);
+        if (shouldScroll && chatWindow && chatWindow.length && chatWindow.scrollTop() > 120) {
+            chatWindow.animate({ scrollTop: 0 }, 180);
+        }
+    }
+
+    /**
+     * Đồng bộ số liệu KPI trên Hero Banner và bộ đếm trên thanh tab của Quiz Study Hub
+     * @param {jQuery} hub
+     */
+    function updateQuizHubStats(hub) {
+        if (!hub || !hub.length) {
+            return;
+        }
+        const state = hub.data('qrhState');
+        if (!state) {
+            return;
+        }
+
+        // 1. KPI Nhắc nhở / Khẩn cấp
+        const urgentChip = hub.find('.qrh-kpi-chip[data-jump-tab="reminders"]');
+        const urgentVal = urgentChip.find('.qrh-kpi-value-row');
+        const urgentLabel = urgentChip.find('.qrh-kpi-label');
+        urgentChip.removeClass('has-alert is-complete');
+        if (!state.remindersLoaded) {
+            urgentVal.text('—');
+            urgentLabel.text('Đang kiểm tra');
+        } else if (state.urgentCount > 0) {
+            urgentChip.addClass('has-alert');
+            urgentVal.html(`<span class="qrh-pulse-dot"></span><span>${state.urgentCount}</span>`);
+            urgentLabel.text('Khẩn cấp');
+        } else if (state.totalQuizzes > 0) {
+            urgentVal.html(`<i class="fa-solid fa-bell"></i><span>${state.totalQuizzes}</span>`);
+            urgentLabel.text('Quiz đang mở');
+        } else {
+            urgentChip.addClass('is-complete');
+            urgentVal.html('<i class="fa-solid fa-circle-check"></i><span>0</span>');
+            urgentLabel.text('Đúng tiến độ');
+        }
+
+        // 2. KPI Lịch đề xuất
+        const schedChip = hub.find('.qrh-kpi-chip[data-jump-tab="schedule"]');
+        const schedVal = schedChip.find('.qrh-kpi-value-row');
+        schedChip.removeClass('is-complete');
+        if (!state.scheduleLoaded) {
+            schedVal.text('—');
+        } else if (state.totalSchedules > 0) {
+            if (state.savedSchedules >= state.totalSchedules) {
+                schedChip.addClass('is-complete');
+            }
+            schedVal.html(`<i class="fa-regular fa-calendar-check"></i><span>${state.savedSchedules}/${state.totalSchedules}</span>`);
+        } else {
+            schedVal.html('<i class="fa-regular fa-calendar"></i><span>0</span>');
+        }
+
+        // 3. KPI Tài liệu ôn tập
+        const docsChip = hub.find('.qrh-kpi-chip[data-jump-tab="docs"]');
+        const docsVal = docsChip.find('.qrh-kpi-value-row');
+        if (!state.docsLoaded) {
+            docsVal.text('—');
+        } else {
+            const newDot = state.newDocsCount > 0 ? '<span class="qrh-new-dot" title="Có tài liệu mới"></span>' : '';
+            docsVal.html(`<i class="fa-solid fa-book-open"></i><span>${state.totalDocsCount}</span>${newDot}`);
+        }
+
+        // 4. Bộ đếm trên từng Tab
+        hub.find('.qrh-tab-count[data-count-for="reminders"]').text(state.remindersLoaded ? state.totalQuizzes : '…');
+        hub.find('.qrh-tab-count[data-count-for="schedule"]').text(state.scheduleLoaded ? state.totalSchedules : '…');
+        hub.find('.qrh-tab-count[data-count-for="docs"]').text(state.docsLoaded ? state.totalDocsCount : '…');
+        hub.find('.qrh-tab[data-tab="docs"] .qrh-tab-dot').toggleClass('d-none', !(state.docsLoaded && state.newDocsCount > 0));
+
+        // 5. Mở khóa nút Làm mới khi cả 3 khu vực đã tải xong
+        if (state.remindersLoaded && state.scheduleLoaded && state.docsLoaded) {
+            hub.find('.qrh-refresh-btn').prop('disabled', false).removeClass('is-spinning');
+        }
+    }
+
+    /**
+     * Dựng khung Quiz Study Hub hoàn chỉnh (Tab mặc định: 'all')
+     * @param {number} sessionToken
+     * @returns {jQuery}
+     */
+    function buildQuizHubShell(sessionToken) {
+        const hub = $(`
+            <div id="quiz-reminder-hub" class="qrh-shell" data-hub-token="${sessionToken}">
+                <div class="qrh-hero">
+                    <div class="qrh-hero-top">
+                        <div class="qrh-hero-brand">
+                            <span class="qrh-hero-icon"><i class="fa-solid fa-graduation-cap"></i></span>
+                            <div class="qrh-hero-heading">
+                                <h6 class="qrh-hero-title">Trung tâm Nhắc nhở Quiz</h6>
+                                <span class="qrh-hero-subtitle">
+                                    <i class="fa-regular fa-clock"></i>
+                                    <span class="qrh-updated-at">Đang đồng bộ dữ liệu...</span>
+                                </span>
+                            </div>
+                        </div>
+                        <button type="button" class="qrh-refresh-btn is-spinning" disabled title="Làm mới nhắc nhở Quiz">
+                            <i class="fa-solid fa-rotate-right"></i>
+                            <span>Làm mới</span>
+                        </button>
+                    </div>
+                    <div class="qrh-kpi-grid">
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="reminders" title="Xem mục Nhắc nhở">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Đang kiểm tra</span>
+                        </button>
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="schedule" title="Xem mục Lịch học đề xuất">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Lịch đã lưu</span>
+                        </button>
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="docs" title="Xem mục Tài liệu ôn tập">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Tài liệu ôn</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="qrh-tabs-wrap">
+                    <div class="qrh-tabs" role="tablist" aria-label="Phân mục Nhắc nhở Quiz">
+                        <button type="button" class="qrh-tab is-active" role="tab" aria-selected="true" data-tab="all">
+                            <span class="qrh-tab-label">Tất cả</span>
+                        </button>
+                        <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="reminders">
+                            <span class="qrh-tab-label">Nhắc nhở</span>
+                            <span class="qrh-tab-count" data-count-for="reminders">…</span>
+                        </button>
+                        <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="schedule">
+                            <span class="qrh-tab-label">Lịch học</span>
+                            <span class="qrh-tab-count" data-count-for="schedule">…</span>
+                        </button>
+                        <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="docs">
+                            <span class="qrh-tab-label">Tài liệu</span>
+                            <span class="qrh-tab-count" data-count-for="docs">…</span>
+                            <span class="qrh-tab-dot d-none" aria-label="Có tài liệu mới"></span>
+                        </button>
+                    </div>
+                </div>
+
+                <section class="qrh-section" data-section="reminders">
+                    <div class="qrh-section-head">
+                        <div class="qrh-section-title-group">
+                            <span class="qrh-section-icon is-reminders"><i class="fa-solid fa-bell"></i></span>
+                            <h6 class="qrh-section-title">Nhắc nhở sắp hạn</h6>
+                        </div>
+                        <span class="qrh-section-meta" data-meta-for="reminders">Đang tải...</span>
+                    </div>
+                    <div class="qrh-section-body" data-body-for="reminders">
+                        ${createHubSkeleton(2)}
+                    </div>
+                </section>
+
+                <section class="qrh-section" data-section="schedule">
+                    <div class="qrh-section-head">
+                        <div class="qrh-section-title-group">
+                            <span class="qrh-section-icon is-schedule"><i class="fa-solid fa-calendar-days"></i></span>
+                            <h6 class="qrh-section-title">Lộ trình học đề xuất</h6>
+                        </div>
+                        <span class="qrh-section-meta" data-meta-for="schedule">Đang tải...</span>
+                    </div>
+                    <div class="qrh-section-body" data-body-for="schedule">
+                        ${createHubSkeleton(2)}
+                    </div>
+                </section>
+
+                <section class="qrh-section" data-section="docs">
+                    <div class="qrh-section-head">
+                        <div class="qrh-section-title-group">
+                            <span class="qrh-section-icon is-docs"><i class="fa-solid fa-book-open-reader"></i></span>
+                            <h6 class="qrh-section-title">Tài liệu ôn tập đề xuất</h6>
+                        </div>
+                        <span class="qrh-section-meta" data-meta-for="docs">Đang tải...</span>
+                    </div>
+                    <div class="qrh-section-body" data-body-for="docs">
+                        ${createHubSkeleton(1)}
+                    </div>
+                </section>
+            </div>
+        `);
+
+        hub.data('qrhState', {
+            activeTab: 'all',
+            urgentCount: 0,
+            totalQuizzes: 0,
+            savedSchedules: 0,
+            totalSchedules: 0,
+            newDocsCount: 0,
+            totalDocsCount: 0,
+            remindersLoaded: false,
+            scheduleLoaded: false,
+            docsLoaded: false
+        });
+
+        hub.find('.qrh-tab').on('click', function() {
+            switchQuizHubTab(hub, $(this).data('tab'), true);
+        });
+
+        hub.find('.qrh-kpi-chip').on('click', function() {
+            const targetTab = $(this).data('jump-tab');
+            if (targetTab) {
+                switchQuizHubTab(hub, targetTab, true);
+            }
+        });
+
+        hub.find('.qrh-refresh-btn').on('click', function() {
+            handleQuizReminderClick();
+        });
+
+        return hub;
+    }
+
+    /**
+     * Render Khu vực 1: Nhắc nhở Quiz với AI Coach Note và Priority Action Cards
+     * @param {jQuery} hub
+     * @param {Object} reminder
+     */
+    function renderQuizReminderSection(hub, reminder) {
+        const state = hub.data('qrhState');
+        const body = hub.find('[data-body-for="reminders"]');
+        const meta = hub.find('[data-meta-for="reminders"]');
+        body.empty();
+
+        const formattedQuizzes = (reminder && Array.isArray(reminder.formatted_quizzes))
+            ? reminder.formatted_quizzes
+            : [];
+        const responseText = (reminder && reminder.response) ? String(reminder.response).trim() : '';
+        const updatedAt = (reminder && reminder.timecreated) ? reminder.timecreated : getCurrentTime();
+
+        hub.find('.qrh-updated-at').text(`Cập nhật lúc ${formatShortVnDateTime(updatedAt)}`);
+
+        let urgentCount = 0;
+        formattedQuizzes.forEach(function(q) {
+            if (Number(q.severity_level) === 1) {
+                urgentCount++;
+            }
+        });
+
+        state.urgentCount = urgentCount;
+        state.totalQuizzes = formattedQuizzes.length;
+        state.remindersLoaded = true;
+
+        if (formattedQuizzes.length === 0) {
+            meta.text('Hoàn thành');
+            const msg = responseText || 'Bạn không có bài quiz nào cần nhắc nhở.';
+            body.append(`
+                <div class="qrh-empty-card is-positive">
+                    <span class="qrh-empty-icon"><i class="fa-solid fa-circle-check"></i></span>
+                    <p class="qrh-empty-title">Tuyệt vời! Bạn đang theo kịp tiến độ</p>
+                    <p class="qrh-empty-text">${escapeHtml(msg)}</p>
+                </div>
+            `);
+            updateQuizHubStats(hub);
+            return;
+        }
+
+        meta.text(`${formattedQuizzes.length} bài đang mở`);
+
+        // Lời nhắn mở đầu & kết từ trợ lý AI
+        const coachLines = responseText
+            .split('\n')
+            .map(function(line) { return line.trim(); })
+            .filter(function(line) { return line !== ''; });
+
+        if (coachLines.length > 0) {
+            const coachHtml = coachLines.map(function(line) {
+                return `<p>${escapeHtml(line)}</p>`;
+            }).join('');
+            body.append(`
+                <div class="qrh-coach-note">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    <div class="qrh-coach-lines">${coachHtml}</div>
+                </div>
+            `);
+        }
+
+        const listEl = $('<div>').addClass('qrh-quiz-list');
+        if (formattedQuizzes.length === 1) {
+            listEl.addClass('is-single');
+        }
+
+        formattedQuizzes.forEach(function(quiz) {
+            const level = Number(quiz.severity_level);
+            let tierClass = 'is-planned';
+            let badgeHtml = '<span class="qrh-urgency-badge is-planned"><i class="fa-regular fa-flag"></i> Kế hoạch</span>';
+            if (level === 1) {
+                tierClass = 'is-urgent';
+                badgeHtml = '<span class="qrh-urgency-badge is-urgent"><span class="qrh-pulse-dot"></span> Khẩn cấp</span>';
+            } else if (level === 0) {
+                tierClass = 'is-soon';
+                badgeHtml = '<span class="qrh-urgency-badge is-soon"><i class="fa-solid fa-bolt"></i> Sắp đến hạn</span>';
+            }
+
+            const parsed = parseQuizReminderContent(quiz.content);
+            const countdownHtml = parsed.relativeText
+                ? `<span class="qrh-countdown-chip"><i class="fa-regular fa-hourglass-half"></i> ${escapeHtml(parsed.relativeText)}</span>`
+                : '';
+
+            const metaParts = [];
+            if (parsed.courseName) {
+                metaParts.push(`<span class="qrh-meta-pill"><i class="fa-solid fa-book-bookmark"></i> ${escapeHtml(parsed.courseName)}</span>`);
+            }
+            if (parsed.deadlineText) {
+                metaParts.push(`<span class="qrh-meta-pill"><i class="fa-regular fa-clock"></i> Hạn: ${escapeHtml(parsed.deadlineText)}</span>`);
+            }
+
+            const cmid = Number(quiz.course_module_id);
+            const ctaHtml = cmid > 0
+                ? `<a class="qrh-quiz-cta" href="${M.cfg.wwwroot}/mod/quiz/view.php?id=${cmid}" target="_blank" rel="noopener noreferrer">Làm bài <i class="fa-solid fa-arrow-up-right-from-square"></i></a>`
+                : '';
+
+            const card = $(`
+                <article class="qrh-quiz-card ${tierClass}">
+                    <div class="qrh-quiz-top">
+                        <div class="qrh-badge-group">
+                            ${badgeHtml}
+                            ${countdownHtml}
+                        </div>
+                    </div>
+                    <div class="qrh-quiz-name">${escapeHtml(parsed.quizName)}</div>
+                    <div class="qrh-quiz-footer">
+                        <div class="qrh-quiz-meta">${metaParts.join('')}</div>
+                        ${ctaHtml}
+                    </div>
+                </article>
+            `);
+            listEl.append(card);
+        });
+
+        body.append(listEl);
+        updateQuizHubStats(hub);
+    }
+
+    /**
+     * Cập nhật đồng bộ trạng thái node timeline, status pill và nút thao tác lịch học
+     * @param {jQuery} itemEl
+     * @param {jQuery} btnEl
+     * @param {jQuery} statusPillEl
+     * @param {string} action - 'add' | 'delete' | 'replace'
+     */
+    function updateHubScheduleItemUI(itemEl, btnEl, statusPillEl, action) {
+        itemEl.removeClass('is-pending is-saved is-conflict');
+        btnEl.removeClass('is-add is-delete is-replace');
+        statusPillEl.removeClass('is-pending is-saved is-conflict');
+
+        if (action === 'delete') {
+            itemEl.addClass('is-saved');
+            statusPillEl
+                .addClass('is-saved')
+                .html('<i class="fa-solid fa-circle-check"></i> Đã lên lịch');
+            btnEl
+                .addClass('is-delete')
+                .data('action', 'delete')
+                .html('<i class="fa-regular fa-trash-can"></i> Xóa khỏi lịch');
+        } else if (action === 'replace') {
+            itemEl.addClass('is-conflict');
+            statusPillEl
+                .addClass('is-conflict')
+                .html('<i class="fa-solid fa-clock-rotate-left"></i> Đã có lịch cũ');
+            btnEl
+                .addClass('is-replace')
+                .data('action', 'replace')
+                .html('<i class="fa-solid fa-arrows-rotate"></i> Thay thế lịch cũ');
+        } else {
+            itemEl.addClass('is-pending');
+            statusPillEl
+                .addClass('is-pending')
+                .html('<i class="fa-solid fa-wand-magic-sparkles"></i> Đề xuất AI');
+            btnEl
+                .addClass('is-add')
+                .data('action', 'add')
+                .html('<i class="fa-regular fa-calendar-plus"></i> Thêm vào lịch');
+        }
+
+        btnEl.prop('disabled', false);
+    }
+
+    /**
+     * Render Khu vực 2: Lộ trình Thời gian Đề xuất (Visual Timeline + Calendar Date Tile)
+     * @param {jQuery} hub
+     * @param {Object|null} data
+     */
+    function renderQuizScheduleSection(hub, data) {
+        const state = hub.data('qrhState');
+        const body = hub.find('[data-body-for="schedule"]');
+        const meta = hub.find('[data-meta-for="schedule"]');
+        body.empty();
+
+        const suggestions = (data && Array.isArray(data.suggestions)) ? data.suggestions : [];
+        const title = (data && data.title) ? String(data.title).trim() : '';
+
+        let savedCount = 0;
+        suggestions.forEach(function(s) {
+            if (Number(s.accepted) === 1) {
+                savedCount++;
+            }
+        });
+
+        state.savedSchedules = savedCount;
+        state.totalSchedules = suggestions.length;
+        state.scheduleLoaded = true;
+
+        if (suggestions.length === 0) {
+            meta.text('Chưa có lịch');
+            body.append(`
+                <div class="qrh-empty-card">
+                    <span class="qrh-empty-icon"><i class="fa-regular fa-calendar-check"></i></span>
+                    <p class="qrh-empty-title">Chưa có khung giờ cần sắp xếp</p>
+                    <p class="qrh-empty-text">Khi có bài Quiz còn nhiều thời gian, trợ lý AI sẽ tự động đề xuất khung giờ học phù hợp tại đây.</p>
+                </div>
+            `);
+            updateQuizHubStats(hub);
+            return;
+        }
+
+        meta.text(`${savedCount}/${suggestions.length} đã lưu`);
+
+        if (title !== '') {
+            body.append(`
+                <div class="qrh-schedule-intro">
+                    <i class="fa-regular fa-lightbulb"></i>
+                    <span>${escapeHtml(title)}</span>
+                </div>
+            `);
+        }
+
+        const timeline = $('<div>').addClass('qrh-timeline');
+
+        suggestions.forEach(function(suggestion) {
+            const tile = formatCalendarTileParts(suggestion.suggestedtime);
+            let initialAction = 'add';
+            if (Number(suggestion.accepted) === 1) {
+                initialAction = 'delete';
+            } else if (suggestion.exists) {
+                initialAction = 'replace';
+            }
+
+            const cmid = Number(suggestion.cmid || 0);
+            const courseName = String(suggestion.coursename || '').trim();
+            const openLinkHtml = cmid > 0
+                ? `<a class="qrh-timeline-open-link" href="${M.cfg.wwwroot}/mod/quiz/view.php?id=${cmid}" target="_blank" rel="noopener noreferrer" title="Mở bài Quiz">Mở <i class="fa-solid fa-arrow-up-right-from-square"></i></a>`
+                : '';
+            const courseHtml = courseName !== ''
+                ? `<div class="qrh-timeline-course"><i class="fa-solid fa-book-bookmark"></i> <span>${escapeHtml(courseName)}</span></div>`
+                : '';
+
+            const itemEl = $(`
+                <div class="qrh-timeline-item">
+                    <span class="qrh-timeline-node" aria-hidden="true"></span>
+                    <div class="qrh-timeline-card">
+                        <div class="qrh-date-tile" title="${escapeHtml(formatTimestamp(suggestion.suggestedtime))}">
+                            <span class="qrh-date-tile-day">${escapeHtml(tile.weekday)}</span>
+                            <span class="qrh-date-tile-date">${escapeHtml(tile.dateStr)}</span>
+                            <span class="qrh-date-tile-time">${escapeHtml(tile.timeStr)}</span>
+                        </div>
+                        <div class="qrh-timeline-main">
+                            <div class="qrh-timeline-head">
+                                <div class="qrh-timeline-quiz-name">${escapeHtml(suggestion.quizname)}</div>
+                                ${openLinkHtml}
+                            </div>
+                            ${courseHtml}
+                            <div class="qrh-timeline-actions">
+                                <span class="qrh-status-pill"></span>
+                                <button type="button" class="qrh-cal-btn" data-id="${Number(suggestion.id)}"></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `);
+
+            const btnEl = itemEl.find('.qrh-cal-btn');
+            const statusPillEl = itemEl.find('.qrh-status-pill');
+            updateHubScheduleItemUI(itemEl, btnEl, statusPillEl, initialAction);
+
+            btnEl.on('click', function() {
+                const clickedBtn = $(this);
+                const action = clickedBtn.data('action');
+                const suggestionId = Number(clickedBtn.data('id'));
+
+                const methodMap = {
+                    add: 'local_mychatbot_add_calendar_quiz_event',
+                    delete: 'local_mychatbot_delete_calendar_quiz_event',
+                    replace: 'local_mychatbot_replace_calendar_quiz_event'
+                };
+                const methodname = methodMap[action];
+                if (!methodname) {
+                    return;
+                }
+
+                const loadingLabel = action === 'delete'
+                    ? 'Đang xóa...'
+                    : (action === 'replace' ? 'Đang cập nhật...' : 'Đang thêm...');
+                clickedBtn.prop('disabled', true).html(`<i class="fa-solid fa-spinner fa-spin"></i> ${loadingLabel}`);
+
+                const nextAction = (action === 'delete') ? 'add' : 'delete';
+                ajax.call([{
+                    methodname: methodname,
+                    args: { suggestionid: suggestionId },
+                    done: function(response) {
+                        notification.addNotification({
+                            message: response.message,
+                            type: response.status === 'success' ? 'success' : 'warning'
+                        });
+                        updateHubScheduleItemUI(itemEl, clickedBtn, statusPillEl, nextAction);
+                        const nowSaved = hub.find('.qrh-timeline-item.is-saved').length;
+                        state.savedSchedules = nowSaved;
+                        meta.text(`${nowSaved}/${state.totalSchedules} đã lưu`);
+                        updateQuizHubStats(hub);
+                    },
+                    fail: function(ex) {
+                        notification.exception(ex);
+                        updateHubScheduleItemUI(itemEl, clickedBtn, statusPillEl, action);
+                    }
+                }]);
+            });
+
+            timeline.append(itemEl);
+        });
+
+        body.append(timeline);
+        updateQuizHubStats(hub);
+    }
+
+    /**
+     * Render Khu vực 3: Tài liệu Ôn tập Đề xuất (Study Brief Cards + PDF Resource Chips)
+     * @param {jQuery} hub
+     * @param {Object|null} data
+     */
+    function renderQuizDocsSection(hub, data) {
+        const state = hub.data('qrhState');
+        const body = hub.find('[data-body-for="docs"]');
+        const meta = hub.find('[data-meta-for="docs"]');
+        body.empty();
+
+        const newDocs = (data && Array.isArray(data.new)) ? data.new : [];
+        const oldDocs = (data && Array.isArray(data.old)) ? data.old : [];
+        const totalDocs = newDocs.length + oldDocs.length;
+
+        state.newDocsCount = newDocs.length;
+        state.totalDocsCount = totalDocs;
+        state.docsLoaded = true;
+
+        if (totalDocs === 0) {
+            meta.text('Chưa có');
+            body.append(`
+                <div class="qrh-empty-card">
+                    <span class="qrh-empty-icon"><i class="fa-solid fa-book-open"></i></span>
+                    <p class="qrh-empty-title">Chưa có tài liệu ôn tập đề xuất</p>
+                    <p class="qrh-empty-text">Hệ thống sẽ tự động gợi ý tài liệu liên quan khi bạn có Quiz khẩn cấp hoặc cần ôn lại kiến thức.</p>
+                </div>
+            `);
+            updateQuizHubStats(hub);
+            return;
+        }
+
+        if (newDocs.length > 0 && oldDocs.length > 0) {
+            meta.text(`${newDocs.length} mới · ${oldDocs.length} đã xem`);
+        } else if (newDocs.length > 0) {
+            meta.text(`${newDocs.length} tài liệu mới`);
+        } else {
+            meta.text(`${oldDocs.length} tài liệu`);
+        }
+
+        const docList = $('<div>').addClass('qrh-doc-list');
+        const orderedItems = [];
+        newDocs.forEach(function(item) {
+            orderedItems.push({ item: item, isNew: true });
+        });
+        oldDocs.forEach(function(item) {
+            orderedItems.push({ item: item, isNew: false });
+        });
+
+        orderedItems.forEach(function(entry) {
+            const item = entry.item;
+            const isNew = entry.isNew;
+            const shouldStartCollapsed = !isNew && totalDocs > 1;
+            const card = $('<article>').addClass('qrh-doc-card');
+            if (isNew) {
+                card.addClass('is-new');
+            }
+            if (shouldStartCollapsed) {
+                card.addClass('is-collapsed');
+            }
+
+            const badgeClass = isNew ? 'is-new' : 'is-old';
+            const badgeText = isNew ? 'Mới' : 'Đã xem';
+            const timeLabel = formatShortVnDateTime(item.timecreated || getCurrentTime());
+            const toggleLabel = shouldStartCollapsed ? 'Xem chi tiết' : 'Thu gọn';
+            const toggleIcon = shouldStartCollapsed ? 'fa-chevron-down' : 'fa-chevron-up';
+
+            const head = $(`
+                <div class="qrh-doc-head">
+                    <div class="qrh-doc-head-left">
+                        <span class="qrh-doc-badge ${badgeClass}">${badgeText}</span>
+                        <span class="qrh-doc-time"><i class="fa-regular fa-clock"></i> ${escapeHtml(timeLabel)}</span>
+                    </div>
+                    <button type="button" class="qrh-doc-toggle-btn" aria-expanded="${shouldStartCollapsed ? 'false' : 'true'}">
+                        <span>${toggleLabel}</span>
+                        <i class="fa-solid ${toggleIcon}"></i>
+                    </button>
+                </div>
+            `);
+
+            head.find('.qrh-doc-toggle-btn').on('click', function() {
+                const collapsedNow = card.toggleClass('is-collapsed').hasClass('is-collapsed');
+                $(this)
+                    .attr('aria-expanded', collapsedNow ? 'false' : 'true')
+                    .html(collapsedNow
+                        ? '<span>Xem chi tiết</span> <i class="fa-solid fa-chevron-down"></i>'
+                        : '<span>Thu gọn</span> <i class="fa-solid fa-chevron-up"></i>');
+            });
+
+            const docBody = $('<div>').addClass('qrh-doc-body').html(item.content || '');
+            card.append(head).append(docBody);
+
+            const pdfChips = buildPdfChips(item.fileinfos);
+            if (pdfChips) {
+                card.append(pdfChips);
+            }
+
+            docList.append(card);
+        });
+
+        body.append(docList);
+        updateQuizHubStats(hub);
     }
     /**
      * Hiển thị nhắc nhở assignment
@@ -1243,121 +1888,100 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }]);
     }
     /**
-     * Hiển thị tài liệu đề xuất cho quiz
-     * @param {Array} data - Dữ liệu tài liệu
+     * Tắt viền loading của chatbot container khi toàn bộ 3 khu vực của Quiz Study Hub đã tải xong
+     * @param {jQuery} hub
      */
-    function showDocNeededForQuiz(data) {
-        if (data && data.length > 0) {
-            for (let i = 0; i < data.length; i++) {
-                let item = data[i];
-                showBotMessage(item.content, item.fileinfos, item.websearchinfos, item.timecreated, true);
-            }
+    function finishQuizHubBorderIfReady(hub) {
+        const state = hub ? hub.data('qrhState') : null;
+        if (state && state.remindersLoaded && state.scheduleLoaded && state.docsLoaded) {
+            chatbotContainer.addClass('no-before no-after');
         }
     }
-    /**
-     * Gọi API lấy tài liệu cần cho quiz
-     */
-    function fetchDocNeededForQuiz() {
-        // Hiệu ứng loading
-        chatbotContainer.removeClass('no-before no-after');
-        const loadingEffect = $('<div>').addClass('pulse-container bot-loading');
-        loadingEffect.html(`
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="core-circle">
-                <i class="fa fa-robot"></i>
-            </div>    
-        `);
-        appendMessage(loadingEffect, true);
 
+    /**
+     * Gọi API lấy tài liệu ôn tập cần cho quiz và đổ vào Khu vực 3 của Quiz Study Hub
+     * @param {jQuery} hub
+     * @param {number} sessionToken
+     */
+    function fetchDocNeededForQuizHub(hub, sessionToken) {
         ajax.call([{
             methodname: 'local_mychatbot_get_doc_needed_for_quiz',
             args: {},
             done: function(data) {
-                // Xóa hiệu ứng loading
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
-                if (data && data.old && data.new && (data.old.length > 0 || data.new.length > 0)) {
-                    chatWindow.append(
-                        $('<div>').addClass('chat-separator pill').text('TÀI LIỆU ĐỀ XUẤT')
-                    );
-                    if (data.old.length > 0) {
-                        showDocNeededForQuiz(data.old);
-                        if (data.new.length > 0) {
-                            chatWindow.append(
-                                $('<div>').addClass('chat-separator pill').text('--- MỚI NHẤT ---')
-                            );
-                            showDocNeededForQuiz(data.new);
-                        }
-                    } else {
-                        showDocNeededForQuiz(data.new);
-                    }
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
                 }
+                renderQuizDocsSection(hub, data);
+                finishQuizHubBorderIfReady(hub);
             },
             fail: function(ex) {
-                // Xóa hiệu ứng loading
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
+                }
+                const state = hub.data('qrhState');
+                state.docsLoaded = true;
+                hub.find('[data-meta-for="docs"]').text('Lỗi tải');
+                hub.find('[data-body-for="docs"]').html(`
+                    <div class="qrh-error-banner">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Không thể tải gợi ý tài liệu: ${escapeHtml(ex.message || 'Lỗi kết nối')}</span>
+                    </div>
+                `);
+                updateQuizHubStats(hub);
+                finishQuizHubBorderIfReady(hub);
                 notification.exception(ex);
-                showSystemMessage(`Lỗi khi lấy gợi ý tài liệu cần cho quiz: (${ex.message})`, "status-error");
             }
         }]);
     }
+
     /**
-     * Gọi API lấy danh sách suggestion hiện tại
+     * Gọi API lấy danh sách khung giờ đề xuất và đổ vào Khu vực 2 của Quiz Study Hub
+     * @param {jQuery} hub
+     * @param {number} sessionToken
      */
-    function fetchQuizSuggestions() {
-        // Hiệu ứng loading
-        chatbotContainer.removeClass('no-before no-after');
-        const loadingEffect = $('<div>').addClass('pulse-container bot-loading');
-        loadingEffect.html(`
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="core-circle">
-                <i class="fa fa-robot"></i>
-            </div>    
-        `);
-        appendMessage(loadingEffect, true);
+    function fetchQuizSuggestionsForHub(hub, sessionToken) {
         ajax.call([{
             methodname: 'local_mychatbot_get_current_quiz_suggestions',
             args: {},
             done: function(data) {
-                // Xóa hiệu ứng loading
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
-                if (data && data.title && data.suggestions && data.suggestions.length > 0) {
-                    chatWindow.append(
-                        $('<div>').addClass('chat-separator pill').text('THỜI GIAN ĐỀ XUẤT')
-                    );
-                    showQuizSuggestion(
-                        data.title,
-                        data.suggestions,
-                        data.timecreated
-                    );
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
                 }
-                fetchDocNeededForQuiz();
+                renderQuizScheduleSection(hub, data);
+                finishQuizHubBorderIfReady(hub);
             },
             fail: function(ex) {
-                // Xóa hiệu ứng loading
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
+                }
+                const state = hub.data('qrhState');
+                state.scheduleLoaded = true;
+                hub.find('[data-meta-for="schedule"]').text('Lỗi tải');
+                hub.find('[data-body-for="schedule"]').html(`
+                    <div class="qrh-error-banner">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Không thể tải lộ trình thời gian đề xuất: ${escapeHtml(ex.message || 'Lỗi kết nối')}</span>
+                    </div>
+                `);
+                updateQuizHubStats(hub);
+                finishQuizHubBorderIfReady(hub);
                 notification.exception(ex);
-                showSystemMessage(`Lỗi khi lấy gợi ý quiz: (${ex.message})`, "status-error");
             }
         }]);
     }
+
     /**
-     * Xử lý click nút Nhắc nhở quiz
+     * Xử lý click nút Nhắc nhở quiz — mở Quiz Study Hub hợp nhất (tab mặc định: 'all')
      */
     function handleQuizReminderClick() {
         cancelPendingConversationSwitch();
+        const sessionToken = ++quizHubSessionToken;
+
         // Dọn dẹp chat window
         chatWindow.empty();
         // Ẩn badge thông báo nếu đang hiện
-        let quiz_badge_num = parseInt($('#quiz-badge').text());
-        let general_badge_num = parseInt($('#general-badge').text());
+        let quiz_badge_num = parseInt($('#quiz-badge').text(), 10);
+        let general_badge_num = parseInt($('#general-badge').text(), 10);
         if (!isNaN(quiz_badge_num) && !isNaN(general_badge_num)) {
             let new_general_badge_num = general_badge_num - quiz_badge_num;
             if (new_general_badge_num <= 0) {
@@ -1367,61 +1991,64 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             }
         }
         $('#quiz-badge').text('').addClass('d-none');
-         // Đặt về trạng thái "không hội thoại"
+
+        // Đặt về trạng thái "không hội thoại"
         currentConversationId = 0;
         sidebarContent.find('.sidebar-item').removeClass('active');
         chatbotContainer.removeClass('no-before no-after');
-        const loadingEffect = $('<div>').addClass('pulse-container bot-loading');
-        loadingEffect.html(`
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="core-circle">
-                <i class="fa fa-robot"></i>
-            </div>    
-        `);
-        appendMessage(loadingEffect, true);
 
-        // Gọi API (hàm này đã bao gồm logic cooldown)
+        // Dựng ngay khung Quiz Study Hub kèm Skeleton Shimmer (tránh giật bố cục)
+        const hub = buildQuizHubShell(sessionToken);
+        chatWindow.append(hub);
+        chatWindow.scrollTop(0);
+
+        // Bước 1: Gọi API nhắc nhở quiz (bao gồm logic cooldown & cập nhật DB suggestion/doc)
         ajax.call([{
             methodname: 'local_mychatbot_get_quiz_reminder_history',
             args: {},
             done: function(reminder) {
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
-                if (reminder && reminder.response && reminder.response.trim() !== '') {
-                    if (reminder.formatted_quizzes.length > 0) {
-                        chatWindow.append(
-                            $('<div>').addClass('chat-separator pill').text('NHẮC NHỞ MỚI NHẤT')
-                        );
-                        showQuizReminder(
-                            reminder.response,
-                            reminder.formatted_quizzes,
-                            reminder.timecreated
-                        );
-                        fetchQuizSuggestions();
-                    }
-                    else {
-                        let declineMsgContainer = $('<div>')
-                            .addClass('d-flex flex-column mt-5');
-                        let icon = $('<i>')
-                            .addClass('fa-solid fa-heart-crack align-self-center')
-                            .css('font-size', '3rem');
-                        let declineMsg = $('<p>')
-                            .addClass('decline-message')
-                            .text(reminder.response);
-
-                        declineMsgContainer.append(icon).append(declineMsg);
-                        chatWindow.append(declineMsgContainer);
-                    }
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
                 }
+                renderQuizReminderSection(hub, reminder);
+
+                const hasOpenQuizzes = Boolean(
+                    reminder &&
+                    Array.isArray(reminder.formatted_quizzes) &&
+                    reminder.formatted_quizzes.length > 0
+                );
+
+                // Bước 2: Tải song song Lộ trình học và Tài liệu ôn tập
+                if (hasOpenQuizzes) {
+                    fetchQuizSuggestionsForHub(hub, sessionToken);
+                } else {
+                    renderQuizScheduleSection(hub, { title: '', suggestions: [] });
+                }
+                // Luôn tải tài liệu ôn tập kể cả khi không còn quiz mở (hỗ trợ quiz điểm thấp)
+                fetchDocNeededForQuizHub(hub, sessionToken);
             },
             fail: function(ex) {
-                chatWindow.empty();
-                loadingEffect.remove();
+                if (!isQuizHubActive(hub, sessionToken)) {
+                    return;
+                }
+                const state = hub.data('qrhState');
+                state.remindersLoaded = true;
+                state.scheduleLoaded = true;
+                state.docsLoaded = true;
+
+                hub.find('.qrh-updated-at').text('Không thể đồng bộ');
+                hub.find('[data-meta-for="reminders"]').text('Lỗi tải');
+                hub.find('[data-body-for="reminders"]').html(`
+                    <div class="qrh-error-banner">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Lỗi khi lấy nhắc nhở quiz: ${escapeHtml(ex.message || 'Không thể kết nối máy chủ')}</span>
+                    </div>
+                `);
+                renderQuizScheduleSection(hub, { title: '', suggestions: [] });
+                renderQuizDocsSection(hub, { old: [], new: [] });
+                updateQuizHubStats(hub);
                 chatbotContainer.addClass('no-before no-after');
                 notification.exception(ex);
-                showSystemMessage(`Lỗi khi lấy nhắc nhở quiz: (${ex.message})`, "status-error");
             }
         }]);
     }

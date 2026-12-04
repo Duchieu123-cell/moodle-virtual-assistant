@@ -62,6 +62,9 @@ function local_mychatbot_before_footer() {
                                 </div>
                             </div>
                             <div class="chat-header-side chat-header-side-right">
+                                <button type="button" id="chatbot-theme-toggle-btn" class="btn btn-icon-circle" title="Chuyển sang giao diện tối" aria-label="Chuyển đổi giao diện sáng tối" aria-pressed="false">
+                                    <i class="fa-solid fa-moon m-0"></i>
+                                </button>
                                 <button type="button" id="chatbot-expand-btn" class="btn btn-icon-circle" title="Phóng to khung chat" aria-label="Phóng to khung chat">
                                     <i class="fa-solid fa-expand m-0"></i>
                                 </button>

@@ -5,6 +5,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var sendButton = null;
     var closeButton = null;
     var expandButton = null;
+    var themeToggleBtn = null;
     var chatbotIcon = null;
     var chatActionsButton = null;
     var chatActionsMenu = null;
@@ -36,6 +37,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var customPanelSize = null;
     var isPanelExpanded = false;
     var preExpandPanelSize = null;
+    // QUẢN LÝ CHẾ ĐỘ GIAO DIỆN SÁNG / TỐI (localStorage, cách ly trong #chatbot-container)
+    var THEME_STORAGE_KEY = 'local_mychatbot_theme_v1';
+    var currentTheme = 'light';
+    var themeSwitchTimer = null;
 
     /**
      * Định dạng một Unix timestamp (tính bằng giây)
@@ -293,6 +298,45 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             return;
         }
 
+        // Bong bóng RAG có tài liệu tham khảo: chỉ thu gọn phần nội dung chữ để chip PDF/Web luôn hiển thị rõ
+        if (contentBubble.hasClass('has-rag-refs')) {
+            var ragBodyEl = contentBubble.find('.bot-message-body')[0];
+            var ragHeadEl = contentBubble.find('.rag-msg-head');
+            var measureRagBody = function() {
+                if (!ragBodyEl || !document.body.contains(ragBodyEl) || ragHeadEl.find('.qrh-doc-toggle-btn').length > 0) {
+                    return;
+                }
+                if (ragBodyEl.scrollHeight > 220) {
+                    var startCollapsed = Boolean(contentBubble.data('ragCollapseDefault'));
+                    if (startCollapsed) {
+                        contentBubble.addClass('is-body-collapsed');
+                    }
+                    var toggleBtn = $(`
+                        <button type="button" class="qrh-doc-toggle-btn" aria-expanded="${startCollapsed ? 'false' : 'true'}">
+                            <span>${startCollapsed ? 'Xem chi tiết' : 'Thu gọn'}</span>
+                            <i class="fa-solid ${startCollapsed ? 'fa-chevron-down' : 'fa-chevron-up'}"></i>
+                        </button>
+                    `);
+                    toggleBtn.on('click', function(e) {
+                        e.stopPropagation();
+                        var collapsedNow = contentBubble.toggleClass('is-body-collapsed').hasClass('is-body-collapsed');
+                        $(this)
+                            .attr('aria-expanded', collapsedNow ? 'false' : 'true')
+                            .html(collapsedNow
+                                ? '<span>Xem chi tiết</span> <i class="fa-solid fa-chevron-down"></i>'
+                                : '<span>Thu gọn</span> <i class="fa-solid fa-chevron-up"></i>');
+                    });
+                    ragHeadEl.append(toggleBtn);
+                }
+            };
+            if (sync) {
+                measureRagBody();
+            } else {
+                setTimeout(measureRagBody, 10);
+            }
+            return;
+        }
+
         var contentEl = contentBubble[0];
         var measureAndAttach = function() {
             if (!contentEl || !document.body.contains(contentEl) || contentBubble.hasClass('is-overflowing')) {
@@ -434,61 +478,45 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
         const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
         const botMessageContent = $('<div>').addClass('bot-message');
-        const botParagraph = $('<p>').html(text);
-        // Thêm nội dung chính
-        botMessageContent.append(botParagraph);
-        // Xử lý file đính kèm nếu có (sử dụng thẻ ul/li để liệt kê từng file)
-        if (fileinfos && fileinfos.length > 0) {
-            const label = $('<h6>')
-                .addClass('mt-2')
-                .text('Tài liệu tham khảo:');
-            const attachments = $('<ul>');
+        const botBody = $('<div>').addClass('bot-message-body').html(text || '');
 
-            const filesByName = new Map();
-            fileinfos.forEach(fileinfo => {
-                if (!filesByName.has(fileinfo.filename)) {
-                    filesByName.set(fileinfo.filename, []);
-                }
-                filesByName.get(fileinfo.filename).push(fileinfo);
-            });
+        const pdfSection = buildPdfChips(fileinfos);
+        const webSection = buildWebChips(webinfos);
+        const hasRagRefs = Boolean(pdfSection || webSection);
 
-            filesByName.forEach((pages, filename) => {
-                pages.sort((firstPage, secondPage) =>
-                    Number(firstPage.pagenumber) - Number(secondPage.pagenumber)
-                );
-                const pageNumbers = pages.map(page => page.pagenumber).join(', ');
-                const fileinfo = pages[0];
-                const fileLink = $('<a>')
-                    .attr('href', fileinfo.fileurl)
-                    .attr('target', '_blank')
-                    .text(filename);
-                const listItem = $('<li>')
-                    .addClass('attachment-item')
-                    .text(`Trang ${pageNumbers} - File `)
-                    .append(fileLink);
-                attachments.append(listItem);
-            });
-            botMessageContent.append(label);
-            botMessageContent.append(attachments);
+        if (hasRagRefs) {
+            botMessageContent.addClass('has-rag-refs');
+            botMessageContent.data('ragCollapseDefault', Boolean(opts.batchMode));
+
+            let badgeClass = 'is-pdf';
+            let badgeHtml = '<i class="fa-solid fa-book-open"></i> Tài liệu khóa học';
+            if (pdfSection && webSection) {
+                badgeClass = 'is-mixed';
+                badgeHtml = '<i class="fa-solid fa-layer-group"></i> Tài liệu &amp; Web';
+            } else if (!pdfSection && webSection) {
+                botMessageContent.addClass('is-web-only');
+                badgeClass = 'is-web';
+                badgeHtml = '<i class="fa-solid fa-globe"></i> Tìm kiếm Web';
+            }
+
+            const head = $('<div>').addClass('rag-msg-head');
+            head.append($('<span>').addClass(`rag-source-badge ${badgeClass}`).html(badgeHtml));
+            botMessageContent.append(head);
         }
-        // Xử lý kết quả web search nếu có
-        if (webinfos && webinfos.length > 0) {
-            const label = $('<h6>')
-                .addClass('mt-2')
-                .text('Kết quả tìm kiếm web:');
-            const webResults = $('<ul>');
-            webinfos.forEach(webinfo => {
-                const webLink = $('<a>')
-                    .attr('href', webinfo.url)
-                    .attr('target', '_blank')
-                    .text(webinfo.title);
-                const listItem = $('<li>')
-                    .addClass('attachment-item')
-                    .append(webLink);
-                webResults.append(listItem);
-            });
-            botMessageContent.append(label);
-            botMessageContent.append(webResults);
+
+        // Thêm nội dung chính
+        botMessageContent.append(botBody);
+
+        // Thêm khối tài liệu tham khảo dạng Resource Chips đồng bộ Quiz Study Hub
+        if (hasRagRefs) {
+            const refsWrap = $('<div>').addClass('rag-refs-wrap');
+            if (pdfSection) {
+                refsWrap.append(pdfSection);
+            }
+            if (webSection) {
+                refsWrap.append(webSection);
+            }
+            botMessageContent.append(refsWrap);
         }
 
         // Dùng timestamp được cung cấp, hoặc lấy time hiện tại nếu là null
@@ -827,7 +855,26 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Dựng danh sách PDF Resource Chips gom trang theo từng tên file
+     * Trích xuất tên miền gọn (bỏ www.) từ URL để hiển thị trên Web Resource Chip
+     * @param {string} rawUrl
+     * @returns {string}
+     */
+    function extractDisplayDomain(rawUrl) {
+        const str = String(rawUrl || '').trim();
+        if (!str) {
+            return '';
+        }
+        try {
+            const parsed = new URL(str);
+            return (parsed.hostname || '').replace(/^www\./i, '');
+        } catch (e) {
+            const match = str.match(/^https?:\/\/(?:www\.)?([^\/?#]+)/i);
+            return match ? match[1] : '';
+        }
+    }
+
+    /**
+     * Dựng danh sách PDF Resource Chips gom trang theo từng tên file (dùng chung cho Quiz Study Hub & Chat RAG)
      * @param {Array} fileinfos
      * @returns {jQuery|null}
      */
@@ -837,13 +884,23 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
         const filesByName = new Map();
         fileinfos.forEach(function(fileinfo) {
-            if (!fileinfo || !fileinfo.filename) {
+            if (!fileinfo) {
                 return;
             }
-            if (!filesByName.has(fileinfo.filename)) {
-                filesByName.set(fileinfo.filename, []);
+            const name = String(fileinfo.filename || '').trim();
+            const url = String(fileinfo.fileurl || '').trim();
+            if (!name && !url) {
+                return;
             }
-            filesByName.get(fileinfo.filename).push(fileinfo);
+            const key = name || 'Tài liệu';
+            if (!filesByName.has(key)) {
+                filesByName.set(key, []);
+            }
+            filesByName.get(key).push({
+                filename: key,
+                fileurl: url,
+                pagenumber: fileinfo.pagenumber
+            });
         });
         if (filesByName.size === 0) {
             return null;
@@ -853,7 +910,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         section.append(
             $('<div>')
                 .addClass('qrh-pdf-label')
-                .html('<i class="fa-solid fa-paperclip"></i> Tài liệu PDF tham khảo')
+                .html(`<i class="fa-solid fa-paperclip"></i> Tài liệu PDF tham khảo <span class="qrh-ref-count">${filesByName.size}</span>`)
         );
         const chipsWrap = $('<div>').addClass('qrh-pdf-chips');
 
@@ -879,6 +936,74 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             chip.append($('<i>').addClass('fa-solid fa-file-pdf'));
             chip.append($('<span>').addClass('qrh-pdf-name').text(filename));
             chip.append($('<span>').addClass('qrh-page-pill').text(pageLabel));
+            chip.append($('<i>').addClass('fa-solid fa-arrow-up-right-from-square qrh-chip-ext'));
+            chipsWrap.append(chip);
+        });
+
+        section.append(chipsWrap);
+        return section;
+    }
+
+    /**
+     * Dựng danh sách Web Search Resource Chips đồng bộ giao diện với PDF Resource Chips
+     * @param {Array} webinfos
+     * @returns {jQuery|null}
+     */
+    function buildWebChips(webinfos) {
+        if (!Array.isArray(webinfos) || webinfos.length === 0) {
+            return null;
+        }
+        const uniqueWebs = [];
+        const seenUrls = new Set();
+
+        webinfos.forEach(function(webinfo) {
+            if (!webinfo) {
+                return;
+            }
+            const url = String(webinfo.url || '').trim();
+            if (!url || !/^https?:\/\//i.test(url)) {
+                return;
+            }
+            const dedupKey = url.split('#')[0].replace(/\/+$/, '').toLowerCase();
+            if (seenUrls.has(dedupKey)) {
+                return;
+            }
+            seenUrls.add(dedupKey);
+            const domain = extractDisplayDomain(url);
+            const title = String(webinfo.title || '').trim() || domain || url;
+            uniqueWebs.push({
+                title: title,
+                url: url,
+                domain: domain
+            });
+        });
+
+        if (uniqueWebs.length === 0) {
+            return null;
+        }
+
+        const section = $('<div>').addClass('qrh-web-section');
+        section.append(
+            $('<div>')
+                .addClass('qrh-web-label')
+                .html(`<i class="fa-solid fa-globe"></i> Nguồn tham khảo web <span class="qrh-ref-count">${uniqueWebs.length}</span>`)
+        );
+        const chipsWrap = $('<div>').addClass('qrh-web-chips');
+
+        uniqueWebs.forEach(function(item) {
+            const tooltip = item.domain ? `${item.title} (${item.domain})` : item.title;
+            const chip = $('<a>')
+                .addClass('qrh-web-chip')
+                .attr('href', item.url)
+                .attr('target', '_blank')
+                .attr('rel', 'noopener noreferrer')
+                .attr('title', tooltip);
+            chip.append($('<i>').addClass('fa-solid fa-globe'));
+            chip.append($('<span>').addClass('qrh-web-title').text(item.title));
+            if (item.domain) {
+                chip.append($('<span>').addClass('qrh-domain-pill').text(item.domain));
+            }
+            chip.append($('<i>').addClass('fa-solid fa-arrow-up-right-from-square qrh-chip-ext'));
             chipsWrap.append(chip);
         });
 
@@ -4022,6 +4147,126 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
+     * Đọc theme đã lưu của người dùng từ localStorage (mặc định 'light')
+     * @returns {string} 'light' | 'dark'
+     */
+    function loadSavedTheme() {
+        try {
+            if (!window.localStorage) {
+                return 'light';
+            }
+            var saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+            return saved === 'dark' ? 'dark' : 'light';
+        } catch (e) {
+            return 'light';
+        }
+    }
+
+    /**
+     * Lưu lựa chọn theme của người dùng vào localStorage
+     * @param {string} theme - 'light' | 'dark'
+     */
+    function saveThemePreference(theme) {
+        try {
+            if (!window.localStorage) {
+                return;
+            }
+            window.localStorage.setItem(THEME_STORAGE_KEY, theme === 'dark' ? 'dark' : 'light');
+        } catch (e) {
+            // Bỏ qua nếu trình duyệt chặn localStorage (chế độ ẩn danh / quota)
+        }
+    }
+
+    /**
+     * Đồng bộ icon, tooltip và thuộc tính ARIA cho nút chuyển đổi theme trên header
+     * @param {string} theme - 'light' | 'dark'
+     */
+    function updateThemeToggleUI(theme) {
+        if (!themeToggleBtn || !themeToggleBtn.length) {
+            return;
+        }
+        var isDark = theme === 'dark';
+        var icon = themeToggleBtn.find('i');
+        if (isDark) {
+            icon.removeClass('fa-moon').addClass('fa-sun');
+            themeToggleBtn
+                .addClass('is-dark-active')
+                .attr('title', 'Chuyển sang giao diện sáng')
+                .attr('aria-label', 'Chuyển sang giao diện sáng')
+                .attr('aria-pressed', 'true');
+        } else {
+            icon.removeClass('fa-sun').addClass('fa-moon');
+            themeToggleBtn
+                .removeClass('is-dark-active')
+                .attr('title', 'Chuyển sang giao diện tối')
+                .attr('aria-label', 'Chuyển sang giao diện tối')
+                .attr('aria-pressed', 'false');
+        }
+    }
+
+    /**
+     * Áp dụng theme ('light' | 'dark') chỉ trong phạm vi #chatbot-container
+     * @param {string} theme
+     * @param {Object} options - { animate: boolean }
+     */
+    function applyTheme(theme, options) {
+        var opts = options || {};
+        var resolved = theme === 'dark' ? 'dark' : 'light';
+        currentTheme = resolved;
+
+        if (!chatbotContainer || !chatbotContainer.length) {
+            return;
+        }
+
+        if (opts.animate && !prefersReducedMotion()) {
+            if (themeSwitchTimer !== null) {
+                clearTimeout(themeSwitchTimer);
+            }
+            chatbotContainer.addClass('is-theme-switching');
+            if (themeToggleBtn && themeToggleBtn.length) {
+                themeToggleBtn.removeClass('is-theme-pop');
+                if (themeToggleBtn[0]) {
+                    void themeToggleBtn[0].offsetWidth;
+                }
+                themeToggleBtn.addClass('is-theme-pop');
+            }
+            themeSwitchTimer = setTimeout(function() {
+                chatbotContainer.removeClass('is-theme-switching');
+                if (themeToggleBtn && themeToggleBtn.length) {
+                    themeToggleBtn.removeClass('is-theme-pop');
+                }
+                themeSwitchTimer = null;
+            }, 240);
+        }
+
+        chatbotContainer.attr('data-theme', resolved);
+        updateThemeToggleUI(resolved);
+    }
+
+    /**
+     * Đảo qua lại giữa Light Mode và Dark Mode và ghi nhớ lựa chọn
+     */
+    function toggleTheme() {
+        var nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+        applyTheme(nextTheme, { animate: true });
+        saveThemePreference(nextTheme);
+    }
+
+    /**
+     * Khởi tạo trạng thái theme ban đầu và gán sự kiện click cho nút toggle
+     */
+    function initThemeToggle() {
+        applyTheme(loadSavedTheme(), { animate: false });
+        if (themeToggleBtn && themeToggleBtn.length) {
+            themeToggleBtn.off('click.mychatbotTheme').on('click.mychatbotTheme', function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleTheme();
+            });
+        }
+    }
+
+    /**
      * Initialize the chatbot (khởi tạo chatbot, gán event listeners, v.v.)
      */
     var init = function() {
@@ -4032,6 +4277,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             sendButton = $('#send-btn');
             closeButton = $('#chatbot-close-btn');
             expandButton = $('#chatbot-expand-btn');
+            themeToggleBtn = $('#chatbot-theme-toggle-btn');
             chatActionsButton = $('#chat-actions-btn');
             chatActionsMenu = $('#chat-actions-menu');
             sidebar= $('#chatbot-sidebar');
@@ -4053,6 +4299,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             ) {
                 return;
             }
+            initThemeToggle();
             initResizablePanel();
             setTimeout(function() {
                 autoGrowTextarea(chatInput[0], true);

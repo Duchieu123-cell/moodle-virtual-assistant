@@ -226,14 +226,20 @@ class get_quiz_reminder_history extends external_api {
                 if (!empty($quizzes)) {
                     $total_quizzes_of_course = (int)$DB->count_records_sql($sql_2, [$course['course_id']]);
                     $missed_quizzes_count = (int)$DB->count_records_sql($sql_3, [$course['course_id'], $userid]);
+                    $quiz_ids = array_map(static function($q) {
+                        return (int)$q->quiz_id;
+                    }, array_values($quizzes));
+                    $allowed_map = \local_mychatbot\quiz_doc_settings::get_allowed_map_for_quizzes($quiz_ids);
                     $quizzes_payload = [];
                     foreach ($quizzes as $q) {
+                        $qid = (int)$q->quiz_id;
                         $quizzes_payload[] = [
-                            'quiz_id'          => (int)$q->quiz_id,
-                            'quiz_name'        => (string)$q->quiz_name,
-                            'quiz_timeclose'   => (int)$q->quiz_timeclose,
-                            'quiz_timelimit'   => (int)$q->quiz_timelimit,
-                            'course_module_id' => (int)$q->course_module_id,
+                            'quiz_id'               => $qid,
+                            'quiz_name'             => (string)$q->quiz_name,
+                            'quiz_timeclose'        => (int)$q->quiz_timeclose,
+                            'quiz_timelimit'        => (int)$q->quiz_timelimit,
+                            'course_module_id'      => (int)$q->course_module_id,
+                            'allow_new_doc_suggest' => (bool)($allowed_map[$qid] ?? false),
                         ];
                     }
                     $reminder_data[] = [
@@ -302,6 +308,7 @@ class get_quiz_reminder_history extends external_api {
 
             if (
                 $doc_needed_quizid > 0 &&
+                \local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed($doc_needed_quizid) &&
                 !$DB->record_exists(
                     'local_mychatbot_quiz_doc_suggestion_content',
                     ['userid' => $userid, 'quizid' => $doc_needed_quizid]

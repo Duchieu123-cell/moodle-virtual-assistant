@@ -203,6 +203,10 @@ function local_mychatbot_before_footer() {
                                             <i class="icon fa-solid fa-wand-magic-sparkles text-warning"></i>
                                             <p>Tạo câu hỏi Quiz</p>
                                         </button>
+                                        <button class="chat-action-item btn btn-light border-0 teacher-action d-none" data-action="quiz_doc_settings">
+                                            <i class="icon fa-solid fa-sliders text-primary"></i>
+                                            <p>Cài đặt gợi ý tài liệu Quiz</p>
+                                        </button>
 
                                     </div>
                                 </div>

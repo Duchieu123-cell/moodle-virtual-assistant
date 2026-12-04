@@ -593,8 +593,11 @@ class QuizReminderService:
 
         logger.debug("Quiz reminder:\n%s", reminder_text)
 
-        # Luôn chọn quiz khẩn cấp (red) ưu tiên cao nhất, tránh lấy nhầm list_quizzes[0] khi white có priority cao hơn
-        doc_needed_quizid = red_quizzes[0]["quiz_id"] if has_red else 0
+        # Chọn quiz khẩn cấp (red) ưu tiên cao nhất mà giảng viên cho phép gợi ý tài liệu loại "new"
+        doc_needed_quizid = next(
+            (q["quiz_id"] for q in red_quizzes if q.get("allow_new_doc_suggest", True)),
+            0,
+        )
 
         return QuizReminderResponse(
             response=reminder_text,
@@ -739,6 +742,7 @@ class QuizReminderService:
                         "severity_level": severity_level,
                         "course_name": course.course_name,
                         "course_module_id": quiz.course_module_id,
+                        "allow_new_doc_suggest": bool(quiz.allow_new_doc_suggest),
                     }
                 )
 

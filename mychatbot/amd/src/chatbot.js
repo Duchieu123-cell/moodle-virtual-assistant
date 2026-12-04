@@ -2323,6 +2323,552 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             .replace(/'/g, '&#39;');
     }
     /**
+     * Kiểm tra phiên Cài đặt Gợi ý Tài liệu Quiz của giảng viên còn đang hiển thị không
+     * @param {jQuery} shell
+     * @param {number} token
+     * @returns {boolean}
+     */
+    function isQuizDocSettingsActive(shell, token) {
+        return Boolean(
+            token === quizHubSessionToken &&
+            shell &&
+            shell.length &&
+            chatWindow &&
+            chatWindow.length &&
+            shell.closest('#chat-window').length > 0
+        );
+    }
+
+    /**
+     * Đồng bộ bộ đếm KPI (Khóa học / Đang bật / Đã tắt) và pill từng khóa trên giao diện Cài đặt Quiz
+     * @param {jQuery} shell
+     */
+    function updateQuizDocSettingsStats(shell) {
+        if (!shell || !shell.length) {
+            return;
+        }
+        const state = shell.data('qdsState');
+        if (!state || !Array.isArray(state.courses)) {
+            return;
+        }
+
+        let enabledCount = 0;
+        let disabledCount = 0;
+
+        state.courses.forEach(function(course) {
+            let courseEnabled = 0;
+            const total = Array.isArray(course.quizzes) ? course.quizzes.length : 0;
+            (course.quizzes || []).forEach(function(q) {
+                if (q.allow_new_doc_suggest) {
+                    enabledCount++;
+                    courseEnabled++;
+                } else {
+                    disabledCount++;
+                }
+            });
+
+            const card = shell.find(`.qds-course-card[data-courseid="${course.courseid}"]`);
+            const pill = card.find('.qds-course-count-pill');
+            if (pill.length) {
+                pill
+                    .text(total > 0 ? `${courseEnabled}/${total} bật` : '0 quiz')
+                    .toggleClass('has-enabled', courseEnabled > 0);
+            }
+        });
+
+        shell.find('[data-qds-kpi="courses"]').text(state.courses.length);
+        shell.find('[data-qds-kpi="enabled"]').text(enabledCount);
+        shell.find('[data-qds-kpi="disabled"]').text(disabledCount);
+    }
+
+    /**
+     * Cập nhật giao diện trực quan của 1 dòng quiz (badge trạng thái + checkbox)
+     * @param {jQuery} row
+     * @param {boolean} allowed
+     */
+    function updateQuizDocRowUI(row, allowed) {
+        const badge = row.find('.qds-status-badge');
+        const checkbox = row.find('.qds-switch input[type="checkbox"]');
+        checkbox.prop('checked', Boolean(allowed));
+        if (allowed) {
+            badge
+                .removeClass('is-off')
+                .addClass('is-on')
+                .html('<i class="fa-solid fa-circle-check"></i> Cho phép gợi ý');
+        } else {
+            badge
+                .removeClass('is-on')
+                .addClass('is-off')
+                .html('<i class="fa-solid fa-lock"></i> Đã tắt gợi ý');
+        }
+    }
+
+    /**
+     * Lọc danh sách khóa học & quiz theo từ khóa tìm kiếm và bộ lọc trạng thái (all | enabled | disabled)
+     * @param {jQuery} shell
+     */
+    function applyQuizDocSettingsFilter(shell) {
+        if (!shell || !shell.length) {
+            return;
+        }
+        const state = shell.data('qdsState');
+        if (!state) {
+            return;
+        }
+
+        const query = String(state.search || '').trim().toLowerCase();
+        const filterMode = state.filter || 'all';
+        let visibleCourses = 0;
+
+        shell.find('.qds-course-card').each(function() {
+            const card = $(this);
+            const courseName = String(card.data('coursename') || '').toLowerCase();
+            const courseMatchesQuery = query !== '' && courseName.indexOf(query) !== -1;
+            const rows = card.find('.qds-quiz-row');
+            let visibleRows = 0;
+
+            rows.each(function() {
+                const row = $(this);
+                const quizName = String(row.data('quizname') || '').toLowerCase();
+                const isOn = row.find('.qds-switch input[type="checkbox"]').prop('checked');
+
+                const matchesStatus = (
+                    filterMode === 'all' ||
+                    (filterMode === 'enabled' && isOn) ||
+                    (filterMode === 'disabled' && !isOn)
+                );
+                const matchesSearch = (query === '' || courseMatchesQuery || quizName.indexOf(query) !== -1);
+
+                const showRow = matchesStatus && matchesSearch;
+                row.toggleClass('d-none', !showRow);
+                if (showRow) {
+                    visibleRows++;
+                }
+            });
+
+            // Khi không lọc theo trạng thái và tên khóa khớp (hoặc chưa tìm kiếm), vẫn hiển thị khóa rỗng nếu filter === 'all'
+            const isEmptyCourse = rows.length === 0;
+            const showCard = visibleRows > 0 || (isEmptyCourse && filterMode === 'all' && (query === '' || courseMatchesQuery));
+            card.toggleClass('d-none', !showCard);
+
+            if (showCard) {
+                visibleCourses++;
+                if (query !== '' || filterMode !== 'all') {
+                    card.removeClass('is-collapsed');
+                }
+            }
+        });
+
+        shell.find('.qds-filter-empty').toggleClass('d-none', visibleCourses > 0);
+    }
+
+    /**
+     * Gọi API bật/tắt gợi ý tài liệu loại "new" cho 1 quiz (optimistic UI + tự rollback nếu lỗi)
+     * @param {jQuery} shell
+     * @param {Object} courseObj
+     * @param {Object} quizObj
+     * @param {jQuery} row
+     * @param {boolean} targetAllowed
+     */
+    function toggleSingleQuizDocSetting(shell, courseObj, quizObj, row, targetAllowed) {
+        const previousAllowed = Boolean(quizObj.allow_new_doc_suggest);
+        const switchLabel = row.find('.qds-switch');
+        const checkbox = switchLabel.find('input[type="checkbox"]');
+
+        // Optimistic UI update
+        quizObj.allow_new_doc_suggest = targetAllowed;
+        updateQuizDocRowUI(row, targetAllowed);
+        updateQuizDocSettingsStats(shell);
+        switchLabel.addClass('is-saving');
+        checkbox.prop('disabled', true);
+
+        ajax.call([{
+            methodname: 'local_mychatbot_update_quiz_doc_setting',
+            args: {
+                courseid: Number(courseObj.courseid),
+                quizid: Number(quizObj.quizid),
+                allow: Boolean(targetAllowed)
+            },
+            done: function(res) {
+                switchLabel.removeClass('is-saving');
+                checkbox.prop('disabled', false);
+                if (res && res.message) {
+                    notification.addNotification({
+                        message: res.message,
+                        type: 'success'
+                    });
+                }
+                applyQuizDocSettingsFilter(shell);
+            },
+            fail: function(ex) {
+                // Rollback trạng thái nếu lưu thất bại
+                quizObj.allow_new_doc_suggest = previousAllowed;
+                updateQuizDocRowUI(row, previousAllowed);
+                updateQuizDocSettingsStats(shell);
+                switchLabel.removeClass('is-saving');
+                checkbox.prop('disabled', false);
+                applyQuizDocSettingsFilter(shell);
+                notification.exception(ex);
+            }
+        }]);
+    }
+
+    /**
+     * Gọi API bật/tắt hàng loạt toàn bộ quiz trong 1 khóa học
+     * @param {jQuery} shell
+     * @param {Object} courseObj
+     * @param {jQuery} card
+     * @param {boolean} targetAllowed
+     */
+    function toggleCourseQuizDocSettings(shell, courseObj, card, targetAllowed) {
+        if (!courseObj || !Array.isArray(courseObj.quizzes) || courseObj.quizzes.length === 0) {
+            return;
+        }
+        const bulkButtons = card.find('.qds-bulk-btn');
+        const switches = card.find('.qds-switch');
+        const checkboxes = card.find('.qds-switch input[type="checkbox"]');
+
+        bulkButtons.prop('disabled', true);
+        switches.addClass('is-saving');
+        checkboxes.prop('disabled', true);
+
+        ajax.call([{
+            methodname: 'local_mychatbot_update_quiz_doc_setting',
+            args: {
+                courseid: Number(courseObj.courseid),
+                quizid: 0,
+                allow: Boolean(targetAllowed)
+            },
+            done: function(res) {
+                courseObj.quizzes.forEach(function(q) {
+                    q.allow_new_doc_suggest = Boolean(targetAllowed);
+                    const row = card.find(`.qds-quiz-row[data-quizid="${q.quizid}"]`);
+                    if (row.length) {
+                        updateQuizDocRowUI(row, targetAllowed);
+                    }
+                });
+                updateQuizDocSettingsStats(shell);
+                applyQuizDocSettingsFilter(shell);
+                bulkButtons.prop('disabled', false);
+                switches.removeClass('is-saving');
+                checkboxes.prop('disabled', false);
+                if (res && res.message) {
+                    notification.addNotification({
+                        message: res.message,
+                        type: 'success'
+                    });
+                }
+            },
+            fail: function(ex) {
+                bulkButtons.prop('disabled', false);
+                switches.removeClass('is-saving');
+                checkboxes.prop('disabled', false);
+                notification.exception(ex);
+            }
+        }]);
+    }
+
+    /**
+     * Dựng khung giao diện Cài đặt Gợi ý Tài liệu Quiz cho giảng viên
+     * @param {number} sessionToken
+     * @returns {jQuery}
+     */
+    function buildQuizDocSettingsShell(sessionToken) {
+        const shell = $(`
+            <div id="quiz-doc-settings-hub" class="qds-shell" data-qds-token="${sessionToken}">
+                <div class="qds-hero">
+                    <div class="qds-hero-top">
+                        <div class="qds-hero-brand">
+                            <span class="qds-hero-icon"><i class="fa-solid fa-sliders"></i></span>
+                            <div>
+                                <h6 class="qds-hero-title">Cài đặt gợi ý tài liệu Quiz</h6>
+                            </div>
+                        </div>
+                        <button type="button" class="qrh-refresh-btn is-spinning" disabled title="Tải lại danh sách Quiz">
+                            <i class="fa-solid fa-rotate-right"></i>
+                            <span>Làm mới</span>
+                        </button>
+                    </div>
+                    <div class="qds-hero-note">
+                        <i class="fa-solid fa-shield-halved"></i>
+                        <span>
+                            Chỉ kiểm soát gợi ý tài liệu <strong>trước khi làm quiz</strong> — mặc định là tắt gợi ý.
+                            Khi học viên nộp bài và kết quả làm bài không tốt thì vẫn nhận gợi ý tài liệu.
+                        </span>
+                    </div>
+                    <div class="qds-kpi-grid">
+                        <button type="button" class="qds-kpi-chip" data-qds-filter="all" title="Xem tất cả">
+                            <span class="qds-kpi-val"><i class="fa-solid fa-book"></i> <span data-qds-kpi="courses">—</span></span>
+                            <span class="qds-kpi-label">Khóa học</span>
+                        </button>
+                        <button type="button" class="qds-kpi-chip" data-qds-filter="enabled" title="Lọc các Quiz đang bật">
+                            <span class="qds-kpi-val"><i class="fa-solid fa-circle-check"></i> <span data-qds-kpi="enabled">—</span></span>
+                            <span class="qds-kpi-label">Đang bật</span>
+                        </button>
+                        <button type="button" class="qds-kpi-chip" data-qds-filter="disabled" title="Lọc các Quiz đang tắt">
+                            <span class="qds-kpi-val"><i class="fa-solid fa-lock"></i> <span data-qds-kpi="disabled">—</span></span>
+                            <span class="qds-kpi-label">Đang tắt</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="qds-toolbar">
+                    <div class="qds-search-box">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <input type="text" class="qds-search-input" placeholder="Tìm theo tên khóa học hoặc tên Quiz..." aria-label="Tìm khóa học hoặc Quiz">
+                    </div>
+                    <div class="qds-filter-pills" role="tablist" aria-label="Lọc trạng thái Quiz">
+                        <button type="button" class="qds-filter-pill is-active" data-filter="all">Tất cả</button>
+                        <button type="button" class="qds-filter-pill" data-filter="enabled">Đang bật</button>
+                        <button type="button" class="qds-filter-pill" data-filter="disabled">Đang tắt</button>
+                    </div>
+                </div>
+
+                <div class="qds-course-list" data-qds-list>
+                    ${createHubSkeleton(2)}
+                </div>
+
+                <div class="qds-filter-empty qrh-empty-card d-none">
+                    <span class="qrh-empty-icon"><i class="fa-solid fa-filter-circle-xmark"></i></span>
+                    <p class="qrh-empty-title">Không tìm thấy Quiz phù hợp</p>
+                    <p class="qrh-empty-text">Thử xóa từ khóa tìm kiếm hoặc chuyển bộ lọc sang "Tất cả".</p>
+                </div>
+            </div>
+        `);
+
+        shell.data('qdsState', {
+            courses: [],
+            search: '',
+            filter: 'all'
+        });
+
+        const setFilterMode = function(mode) {
+            const st = shell.data('qdsState');
+            st.filter = mode;
+            shell.find('.qds-filter-pill').each(function() {
+                $(this).toggleClass('is-active', $(this).data('filter') === mode);
+            });
+            applyQuizDocSettingsFilter(shell);
+        };
+
+        shell.find('.qds-filter-pill').on('click', function() {
+            setFilterMode($(this).data('filter'));
+        });
+
+        shell.find('.qds-kpi-chip').on('click', function() {
+            const targetFilter = $(this).data('qds-filter');
+            if (targetFilter) {
+                setFilterMode(targetFilter);
+            }
+        });
+
+        shell.find('.qds-search-input').on('input', function() {
+            const st = shell.data('qdsState');
+            st.search = $(this).val();
+            applyQuizDocSettingsFilter(shell);
+        });
+
+        shell.find('.qrh-refresh-btn').on('click', function() {
+            handleQuizDocSettingsClick();
+        });
+
+        return shell;
+    }
+
+    /**
+     * Render danh sách khóa học và các bài Quiz kèm nút toggle trong Cài đặt Giảng viên
+     * @param {jQuery} shell
+     * @param {Object} data
+     */
+    function renderQuizDocSettingsCourses(shell, data) {
+        const listEl = shell.find('[data-qds-list]');
+        listEl.empty();
+
+        const rawCourses = (data && Array.isArray(data.courses)) ? data.courses : [];
+        const currentCourseId = getCurrentCourseId();
+
+        // Đưa khóa học hiện tại (nếu giảng viên đang ở trong khóa) lên đầu danh sách
+        const courses = rawCourses.slice().sort(function(a, b) {
+            const aCurr = Number(a.courseid) === currentCourseId ? 1 : 0;
+            const bCurr = Number(b.courseid) === currentCourseId ? 1 : 0;
+            return bCurr - aCurr;
+        });
+
+        const state = shell.data('qdsState');
+        state.courses = courses;
+
+        shell.find('.qrh-refresh-btn').prop('disabled', false).removeClass('is-spinning');
+
+        if (courses.length === 0) {
+            listEl.append(`
+                <div class="qrh-empty-card">
+                    <span class="qrh-empty-icon"><i class="fa-solid fa-chalkboard-user"></i></span>
+                    <p class="qrh-empty-title">Chưa có khóa học giảng dạy</p>
+                    <p class="qrh-empty-text">Bạn hiện không có quyền giảng viên trên khóa học nào để cấu hình gợi ý tài liệu Quiz.</p>
+                </div>
+            `);
+            updateQuizDocSettingsStats(shell);
+            return;
+        }
+
+        const hasCurrentInList = courses.some(function(c) {
+            return Number(c.courseid) === currentCourseId;
+        });
+
+        courses.forEach(function(course, index) {
+            const isCurrent = Number(course.courseid) === currentCourseId;
+            const quizzes = Array.isArray(course.quizzes) ? course.quizzes : [];
+            const shouldExpand = isCurrent || (!hasCurrentInList && index === 0);
+
+            const card = $(`
+                <section class="qds-course-card ${isCurrent ? 'is-current-course' : ''} ${shouldExpand ? '' : 'is-collapsed'}"
+                         data-courseid="${Number(course.courseid)}"
+                         data-coursename="${escapeHtml(course.coursename)}">
+                    <button type="button" class="qds-course-head" aria-expanded="${shouldExpand ? 'true' : 'false'}">
+                        <div class="qds-course-head-left">
+                            <span class="qds-course-icon"><i class="fa-solid fa-book-bookmark"></i></span>
+                            <div class="qds-course-titles">
+                                <span class="qds-course-name">${escapeHtml(course.coursename)}</span>
+                                ${isCurrent ? '<span class="qds-current-tag">Khóa hiện tại</span>' : ''}
+                            </div>
+                        </div>
+                        <div class="qds-course-head-right">
+                            <span class="qds-course-count-pill"></span>
+                            <i class="fa-solid fa-chevron-down qds-course-chevron"></i>
+                        </div>
+                    </button>
+                    <div class="qds-course-body"></div>
+                </section>
+            `);
+
+            card.find('.qds-course-head').on('click', function() {
+                const collapsedNow = card.toggleClass('is-collapsed').hasClass('is-collapsed');
+                $(this).attr('aria-expanded', collapsedNow ? 'false' : 'true');
+            });
+
+            const bodyEl = card.find('.qds-course-body');
+
+            if (quizzes.length === 0) {
+                bodyEl.append('<div class="qds-course-empty">Khóa học này chưa có bài Quiz nào.</div>');
+            } else {
+                const bulkBar = $(`
+                    <div class="qds-bulk-bar">
+                        <span>Thao tác nhanh (${quizzes.length} quiz)</span>
+                        <div class="qds-bulk-actions">
+                            <button type="button" class="qds-bulk-btn is-enable" data-bulk-allow="1">Bật tất cả</button>
+                            <button type="button" class="qds-bulk-btn is-disable" data-bulk-allow="0">Tắt tất cả</button>
+                        </div>
+                    </div>
+                `);
+
+                bulkBar.find('.qds-bulk-btn').on('click', function() {
+                    const allowAll = $(this).data('bulk-allow') === 1;
+                    toggleCourseQuizDocSettings(shell, course, card, allowAll);
+                });
+
+                bodyEl.append(bulkBar);
+
+                const quizListEl = $('<div>').addClass('qds-quiz-list');
+                quizzes.forEach(function(quiz) {
+                    const cmid = Number(quiz.cmid || 0);
+                    const timeClose = Number(quiz.timeclose || 0);
+                    const deadlineLabel = timeClose > 0
+                        ? `<i class="fa-regular fa-clock"></i> Đóng: ${escapeHtml(formatShortVnDateTime(timeClose))}`
+                        : '<i class="fa-regular fa-clock"></i> Không giới hạn thời gian';
+                    const hiddenBadge = quiz.visible === false
+                        ? '<span class="qds-quiz-hidden-tag">Đang ẩn</span>'
+                        : '';
+                    const quizLinkHtml = cmid > 0
+                        ? `<a class="qds-quiz-name" href="${M.cfg.wwwroot}/mod/quiz/view.php?id=${cmid}" target="_blank" rel="noopener noreferrer">${escapeHtml(quiz.quizname)}</a>`
+                        : `<span class="qds-quiz-name">${escapeHtml(quiz.quizname)}</span>`;
+
+                    const row = $(`
+                        <div class="qds-quiz-row" data-quizid="${Number(quiz.quizid)}" data-quizname="${escapeHtml(quiz.quizname)}">
+                            <div class="qds-quiz-info">
+                                <div class="qds-quiz-title-row">
+                                    ${quizLinkHtml}
+                                    ${hiddenBadge}
+                                </div>
+                                <div class="qds-quiz-meta">
+                                    <span class="qds-status-badge"></span>
+                                    <span>${deadlineLabel}</span>
+                                </div>
+                            </div>
+                            <label class="qds-switch" title="Bật/tắt gợi ý tài liệu trước khi làm bài">
+                                <input type="checkbox" role="switch" aria-label="Cho phép gợi ý tài liệu cho ${escapeHtml(quiz.quizname)}">
+                                <span class="qds-switch-slider"></span>
+                            </label>
+                        </div>
+                    `);
+
+                    updateQuizDocRowUI(row, Boolean(quiz.allow_new_doc_suggest));
+
+                    row.find('.qds-switch input[type="checkbox"]').on('change', function() {
+                        const targetAllowed = $(this).prop('checked');
+                        toggleSingleQuizDocSetting(shell, course, quiz, row, targetAllowed);
+                    });
+
+                    quizListEl.append(row);
+                });
+
+                bodyEl.append(quizListEl);
+            }
+
+            listEl.append(card);
+        });
+
+        updateQuizDocSettingsStats(shell);
+        applyQuizDocSettingsFilter(shell);
+    }
+
+    /**
+     * Xử lý click mục "Cài đặt gợi ý tài liệu Quiz" trong menu giảng viên
+     */
+    function handleQuizDocSettingsClick() {
+        cancelPendingConversationSwitch();
+        const sessionToken = ++quizHubSessionToken;
+
+        if (inputMode === 'quiz') {
+            closeQuizMode();
+        }
+
+        chatWindow.empty();
+        currentConversationId = 0;
+        sidebarContent.find('.sidebar-item').removeClass('active');
+        chatbotContainer.removeClass('no-before no-after');
+
+        const shell = buildQuizDocSettingsShell(sessionToken);
+        chatWindow.append(shell);
+        chatWindow.scrollTop(0);
+
+        ajax.call([{
+            methodname: 'local_mychatbot_get_teacher_quiz_doc_settings',
+            args: {},
+            done: function(data) {
+                if (!isQuizDocSettingsActive(shell, sessionToken)) {
+                    return;
+                }
+                chatbotContainer.addClass('no-before no-after');
+                renderQuizDocSettingsCourses(shell, data);
+            },
+            fail: function(ex) {
+                if (!isQuizDocSettingsActive(shell, sessionToken)) {
+                    return;
+                }
+                chatbotContainer.addClass('no-before no-after');
+                shell.find('.qrh-refresh-btn').prop('disabled', false).removeClass('is-spinning');
+                shell.find('[data-qds-list]').html(`
+                    <div class="qrh-error-banner">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Không thể tải danh sách cài đặt Quiz: ${escapeHtml(ex.message || 'Lỗi kết nối')}</span>
+                    </div>
+                `);
+                notification.exception(ex);
+            }
+        }]);
+    }
+
+    /**
      * Xử lý click nút Kiểm tra tiến độ khóa học
      */
     function handleCourseProgressClick() {
@@ -4418,6 +4964,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             break;
                         case 'create_quiz':
                             handleCreateQuizClick();
+                            break;
+                        case 'quiz_doc_settings':
+                            handleQuizDocSettingsClick();
                             break;
                     }
                     chatActionsMenu.addClass('d-none'); // Đóng menu

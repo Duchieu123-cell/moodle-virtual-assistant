@@ -34,6 +34,7 @@ class QuizData(BaseModel):
     quiz_timeclose: int
     quiz_timelimit: int
     course_module_id: int
+    allow_new_doc_suggest: bool = True
 
 
 class QuizReminderItem(BaseModel):

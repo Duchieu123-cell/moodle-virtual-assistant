@@ -137,4 +137,18 @@ $functions = [
         'ajax'         => true,
         'capabilities' => 'local/mychatbot:use',
     ],
+    'local_mychatbot_get_teacher_quiz_doc_settings' => [
+        'classname'    => '\local_mychatbot\external\get_teacher_quiz_doc_settings',
+        'description'  => 'Get teacher courses and per-quiz toggle settings for type=new study document suggestions.',
+        'type'         => 'read',
+        'ajax'         => true,
+        'capabilities' => 'local/mychatbot:use',
+    ],
+    'local_mychatbot_update_quiz_doc_setting' => [
+        'classname'    => '\local_mychatbot\external\update_quiz_doc_setting',
+        'description'  => 'Enable or disable type=new study document suggestions for a quiz or all quizzes in a course.',
+        'type'         => 'write',
+        'ajax'         => true,
+        'capabilities' => 'local/mychatbot:use',
+    ],
 ];

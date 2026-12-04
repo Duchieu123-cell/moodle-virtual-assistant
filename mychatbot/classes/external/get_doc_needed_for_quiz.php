@@ -48,6 +48,11 @@ class get_doc_needed_for_quiz extends external_api {
             $grade_for_call_api = 0;
             $sumgrade_for_call_api = 0;
             foreach ($quizzes as $quiz) {
+                // Kiểm tra cài đặt giảng viên đối với loại 'new' (loại 'lowscore' luôn được phép).
+                if ($quiz->type == 'new' && !\local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed((int)$quiz->quizid)) {
+                    \local_mychatbot\quiz_doc_settings::cleanup_new_suggestions_for_quiz((int)$quiz->quizid);
+                    continue;
+                }
                 # kiểm tra lại cho trường hợp type 'lowscore', nếu điểm cao nhất trong các lần làm bài quiz này đã > 65% thì xóa record này và bỏ qua
                 if ($quiz->type == 'lowscore') {
                     $sql_maxgrade = "SELECT MAX(qa.sumgrades) AS maxgrade
@@ -124,6 +129,7 @@ class get_doc_needed_for_quiz extends external_api {
             }
             $quizzes->close();
 
+            if (!empty($quizzes_data)) {
             // xử lý call api lấy tài liệu cần cho quiz ở đây
             $base_url = get_config('local_mychatbot', 'fastapi_url');
             if (empty($base_url)) {
@@ -133,13 +139,13 @@ class get_doc_needed_for_quiz extends external_api {
             $postdata = [
                 'quizzes_data' => $quizzes_data
             ];
-            $reminder_endpoint = $base_url . "/docs_suggest";
+            $reminder_endpoint = rtrim($base_url, '/') . "/docs_suggest";
             $ch = \curl_init();
             \curl_setopt($ch, CURLOPT_URL, $reminder_endpoint);
             \curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
             \curl_setopt($ch, CURLOPT_POST, 1);
-            \curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($postdata));
-            \curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+            \curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($postdata, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+            \curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json; charset=utf-8', 'Expect:']);
             \curl_setopt($ch, CURLOPT_TIMEOUT, 60); // Set timeout to 60 seconds
             
             $raw_response = \curl_exec($ch);
@@ -156,13 +162,18 @@ class get_doc_needed_for_quiz extends external_api {
 
             $response_object = json_decode($raw_response);
 
-            $docs_data = $response_object->docs_data;
+            $docs_data = (is_object($response_object) && isset($response_object->docs_data) && is_array($response_object->docs_data))
+                ? $response_object->docs_data
+                : [];
             // Cập nhật dữ liệu trả về
             foreach ($docs_data as $doc) {
                 $old_record = $DB->get_record(
                     'local_mychatbot_quiz_doc_suggestion_content',
                     ['userid' => $USER->id, 'quizid' => $doc->quiz_id]
                 );
+                if (!$old_record) {
+                    continue;
+                }
                 $old_record->content = $doc->content;
                 $DB->update_record('local_mychatbot_quiz_doc_suggestion_content', $old_record);
                 // Thêm các fileinfo
@@ -176,6 +187,7 @@ class get_doc_needed_for_quiz extends external_api {
                     $DB->insert_record('local_mychatbot_quiz_doc_suggestion_references', $fileinfo_record);
                 }
             }
+            }
         }
 
         // Trả về bộ dữ liệu old và new
@@ -188,6 +200,14 @@ class get_doc_needed_for_quiz extends external_api {
             '*'
         );
         foreach ($recs as $rec) {
+            // Bảo vệ lớp cuối: chỉ lọc loại 'new' đã bị giảng viên tắt; giữ nguyên 100% loại 'lowscore'.
+            if ($rec->type === 'new' && !\local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed((int)$rec->quizid)) {
+                \local_mychatbot\quiz_doc_settings::cleanup_new_suggestions_for_quiz((int)$rec->quizid);
+                continue;
+            }
+            if ($rec->content === '...') {
+                continue;
+            }
             $fileinfos = $DB->get_records(
                 'local_mychatbot_quiz_doc_suggestion_references',
                 ['contentid' => $rec->id],

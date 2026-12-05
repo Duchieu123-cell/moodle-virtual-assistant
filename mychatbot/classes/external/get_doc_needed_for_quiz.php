@@ -14,6 +14,7 @@ class get_doc_needed_for_quiz extends external_api {
 
     public static function execute() {
         global $USER, $DB;
+        $grade_eval_cache = [];
         if (
             $DB->record_exists('local_mychatbot_quiz_doc_suggestion_content', ['userid' => $USER->id, 'content' => '...'])
         ) {
@@ -45,51 +46,50 @@ class get_doc_needed_for_quiz extends external_api {
                             WHERE qa.question = ? AND qa.fraction > 0";
 
             $quizzes_data = [];
-            $grade_for_call_api = 0;
-            $sumgrade_for_call_api = 0;
+            $pending_content_ids = [];
             foreach ($quizzes as $quiz) {
+                $quizid = (int)$quiz->quizid;
+                $grade_for_call_api = null;
+                $sumgrade_for_call_api = null;
+
                 // Kiểm tra cài đặt giảng viên đối với loại 'new' (loại 'lowscore' luôn được phép).
-                if ($quiz->type == 'new' && !\local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed((int)$quiz->quizid)) {
-                    \local_mychatbot\quiz_doc_settings::cleanup_new_suggestions_for_quiz((int)$quiz->quizid);
+                if ($quiz->type === 'new' && !\local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed($quizid)) {
+                    \local_mychatbot\quiz_doc_settings::cleanup_new_suggestions_for_quiz($quizid);
                     continue;
                 }
-                # kiểm tra lại cho trường hợp type 'lowscore', nếu điểm cao nhất trong các lần làm bài quiz này đã > 65% thì xóa record này và bỏ qua
-                if ($quiz->type == 'lowscore') {
-                    $sql_maxgrade = "SELECT MAX(qa.sumgrades) AS maxgrade
-                                     FROM {quiz_attempts} AS qa
-                                     WHERE qa.quiz = ?
-                                     AND qa.userid = ?
-                                     AND qa.state = 'finished'";
 
-                    $maxgrade_record = $DB->get_record_sql($sql_maxgrade, [$quiz->quizid, $USER->id]);
-                    $quiz_total_grade = $DB->get_field('quiz', 'sumgrades', ['id' => $quiz->quizid]);
-                    if ($maxgrade_record && $quiz_total_grade > 0) {
-                        $maxgrade_percentage = ($maxgrade_record->maxgrade / $quiz_total_grade) * 100;
-                        if ($maxgrade_percentage > 65) {
-                            // Xóa record và bỏ qua
-                            $DB->delete_records(
-                                'local_mychatbot_quiz_doc_suggestion_content',
-                                ['userid' => $USER->id, 'quizid' => $quiz->quizid, 'content' => '...', 'type' => 'lowscore']
-                            );
-                            continue;
-                        } else {
-                            // Giữ nguyên record để gửi API
-                            $grade_for_call_api = $maxgrade_record->maxgrade;
-                            $sumgrade_for_call_api = $quiz_total_grade;
-                        }
+                // Kiểm tra lại điểm hiệu lực theo đúng grademethod đối với loại 'lowscore'.
+                if ($quiz->type === 'lowscore') {
+                    if (!isset($grade_eval_cache[$quizid])) {
+                        $grade_eval_cache[$quizid] = \local_mychatbot\quiz_grade_helper::evaluate_user_quiz_grade($quizid, (int)$USER->id);
                     }
+                    $eval = $grade_eval_cache[$quizid];
+                    if (!$eval['has_grade']) {
+                        if ($eval['attempt_count'] === 0) {
+                            \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions((int)$USER->id, $quizid);
+                        }
+                        continue;
+                    }
+                    if (!$eval['is_lowscore']) {
+                        \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions((int)$USER->id, $quizid);
+                        continue;
+                    }
+                    $grade_for_call_api = $eval['display_grade'];
+                    $sumgrade_for_call_api = $eval['display_max_grade'];
                 }
 
-                $questions = $DB->get_recordset_sql($sql, [$quiz->quizid]);
+                $questions = $DB->get_recordset_sql($sql, [$quizid]);
                 if (!$questions->valid()) {
+                    $questions->close();
                     continue;
                 }
 
-                $quizname = $DB->get_field('quiz', 'name', ['id' => $quiz->quizid]);
+                $quizname = $DB->get_field('quiz', 'name', ['id' => $quizid]);
                 $questions_data = [];
                 foreach ($questions as $question) {
                     $answers = $DB->get_recordset_sql($sql_answers, [$question->question_id]);
                     if (!$answers->valid()) {
+                        $answers->close();
                         continue;
                     }
                     $answers_data = [];
@@ -104,12 +104,13 @@ class get_doc_needed_for_quiz extends external_api {
                 }
 
                 $questions->close();
-                
-                $course_name = $DB->get_field('course', 'fullname', ['id' => $quiz->courseid]);
 
-                if ($quiz->type == 'lowscore') {
+                $course_name = $DB->get_field('course', 'fullname', ['id' => $quiz->courseid]);
+                $pending_content_ids[$quizid][] = (int)$quiz->id;
+
+                if ($quiz->type === 'lowscore') {
                     $quizzes_data[] = [
-                        'quiz_id'     => $quiz->quizid,
+                        'quiz_id'     => $quizid,
                         'quiz_name'   => $quizname,
                         'course_name' => $course_name,
                         'questions'   => $questions_data,
@@ -119,7 +120,7 @@ class get_doc_needed_for_quiz extends external_api {
                     ];
                 } else {
                     $quizzes_data[] = [
-                        'quiz_id'     => $quiz->quizid,
+                        'quiz_id'     => $quizid,
                         'quiz_name'   => $quizname,
                         'course_name' => $course_name,
                         'questions'   => $questions_data,
@@ -165,19 +166,37 @@ class get_doc_needed_for_quiz extends external_api {
             $docs_data = (is_object($response_object) && isset($response_object->docs_data) && is_array($response_object->docs_data))
                 ? $response_object->docs_data
                 : [];
-            // Cập nhật dữ liệu trả về
+            // Cập nhật dữ liệu trả về (tra cứu theo contentid đã gửi để tránh dml_multiple_records_exception khi cùng tồn tại 'new' và 'lowscore').
             foreach ($docs_data as $doc) {
-                $old_record = $DB->get_record(
-                    'local_mychatbot_quiz_doc_suggestion_content',
-                    ['userid' => $USER->id, 'quizid' => $doc->quiz_id]
-                );
+                if (!is_object($doc) || !isset($doc->quiz_id)) {
+                    continue;
+                }
+                $doc_quizid = (int)$doc->quiz_id;
+                $old_record = null;
+                if (!empty($pending_content_ids[$doc_quizid])) {
+                    $target_contentid = array_shift($pending_content_ids[$doc_quizid]);
+                    $old_record = $DB->get_record(
+                        'local_mychatbot_quiz_doc_suggestion_content',
+                        ['id' => $target_contentid],
+                        '*',
+                        IGNORE_MISSING
+                    );
+                }
+                if (!$old_record) {
+                    $old_record = $DB->get_record(
+                        'local_mychatbot_quiz_doc_suggestion_content',
+                        ['userid' => $USER->id, 'quizid' => $doc_quizid, 'content' => '...'],
+                        '*',
+                        IGNORE_MULTIPLE
+                    );
+                }
                 if (!$old_record) {
                     continue;
                 }
                 $old_record->content = $doc->content;
                 $DB->update_record('local_mychatbot_quiz_doc_suggestion_content', $old_record);
                 // Thêm các fileinfo
-                $fileinfos = array_values($doc->fileinfos);
+                $fileinfos = (isset($doc->fileinfos) && is_array($doc->fileinfos)) ? array_values($doc->fileinfos) : [];
                 foreach ($fileinfos as $fileinfo) {
                     $fileinfo_record = new \stdClass();
                     $fileinfo_record->contentid = $old_record->id;
@@ -200,10 +219,27 @@ class get_doc_needed_for_quiz extends external_api {
             '*'
         );
         foreach ($recs as $rec) {
-            // Bảo vệ lớp cuối: chỉ lọc loại 'new' đã bị giảng viên tắt; giữ nguyên 100% loại 'lowscore'.
+            // Bảo vệ lớp cuối: lọc loại 'new' đã bị giảng viên tắt và xác thực lại điểm hiệu lực với loại 'lowscore'.
             if ($rec->type === 'new' && !\local_mychatbot\quiz_doc_settings::is_new_suggestion_allowed((int)$rec->quizid)) {
                 \local_mychatbot\quiz_doc_settings::cleanup_new_suggestions_for_quiz((int)$rec->quizid);
                 continue;
+            }
+            if ($rec->type === 'lowscore') {
+                $rec_quizid = (int)$rec->quizid;
+                if (!isset($grade_eval_cache[$rec_quizid])) {
+                    $grade_eval_cache[$rec_quizid] = \local_mychatbot\quiz_grade_helper::evaluate_user_quiz_grade($rec_quizid, (int)$USER->id);
+                }
+                $eval = $grade_eval_cache[$rec_quizid];
+                if (!$eval['has_grade']) {
+                    if ($eval['attempt_count'] === 0) {
+                        \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions((int)$USER->id, $rec_quizid);
+                    }
+                    continue;
+                }
+                if (!$eval['is_lowscore']) {
+                    \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions((int)$USER->id, $rec_quizid);
+                    continue;
+                }
             }
             if ($rec->content === '...') {
                 continue;

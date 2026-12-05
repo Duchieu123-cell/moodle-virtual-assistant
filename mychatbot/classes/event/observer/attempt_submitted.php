@@ -72,27 +72,18 @@ class attempt_submitted {
         }
 
         try {
-            // Kiểm tra: trong tất cả lần làm bài quiz này, lần điểm cao nhất là bao nhiêu.
-            $sql = "SELECT MAX(qa.sumgrades) AS maxgrade
-                    FROM {quiz_attempts} AS qa
-                    WHERE qa.quiz = ?
-                    AND qa.userid = ?
-                    AND qa.state = 'finished'";
+            // Đánh giá điểm hiệu lực theo đúng phương thức tính điểm (grademethod) của quiz.
+            $grade_eval = \local_mychatbot\quiz_grade_helper::evaluate_user_quiz_grade($quizid, $userid);
+            $has_lowscore_record = $DB->record_exists(
+                'local_mychatbot_quiz_doc_suggestion_content',
+                ['userid' => $userid, 'quizid' => $quizid, 'type' => 'lowscore']
+            );
 
-            $maxgrade_record = $DB->get_record_sql($sql, [$quizid, $userid]);
-            $totalgradeofquiz = (float)$DB->get_field('quiz', 'sumgrades', ['id' => $quizid]);
-
-            if (
-                !$DB->record_exists(
-                    'local_mychatbot_quiz_doc_suggestion_content',
-                    ['userid' => $userid, 'quizid' => $quizid, 'type' => 'lowscore']
-                )
-            ) {
-                if ($maxgrade_record && $maxgrade_record->maxgrade !== null && $totalgradeofquiz > 0) {
-                    $percentage = ((float)$maxgrade_record->maxgrade / $totalgradeofquiz) * 100;
-                    if ($percentage <= 65) {
-                        // Nếu điểm cao nhất <= 65% thì thêm docs_needed_content type lowscore.
-                        $courseid = (int)$DB->get_field('quiz', 'course', ['id' => $quizid]);
+            if ($grade_eval['has_grade']) {
+                if ($grade_eval['is_lowscore']) {
+                    if (!$has_lowscore_record) {
+                        // Điểm hiệu lực <= 65% -> thêm bản ghi chờ gợi ý tài liệu loại lowscore.
+                        $courseid = (int)$grade_eval['courseid'];
                         if ($courseid > 0) {
                             $new_doc_needed = new \stdClass();
                             $new_doc_needed->userid = $userid;
@@ -108,17 +99,9 @@ class attempt_submitted {
                             );
                         }
                     }
-                }
-            } else {
-                // Nếu đã có thì check lại điểm cao nhất, nếu > 65% thì xóa bản ghi.
-                if ($maxgrade_record && $maxgrade_record->maxgrade !== null && $totalgradeofquiz > 0) {
-                    $percentage = ((float)$maxgrade_record->maxgrade / $totalgradeofquiz) * 100;
-                    if ($percentage > 65) {
-                        $DB->delete_records(
-                            'local_mychatbot_quiz_doc_suggestion_content',
-                            ['userid' => $userid, 'quizid' => $quizid, 'type' => 'lowscore']
-                        );
-                    }
+                } else if ($has_lowscore_record) {
+                    // Điểm hiệu lực > 65% -> xóa cả bảng con references và bản ghi content loại lowscore.
+                    \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions($userid, $quizid);
                 }
             }
 

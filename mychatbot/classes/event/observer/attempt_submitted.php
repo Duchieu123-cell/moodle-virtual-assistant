@@ -82,7 +82,7 @@ class attempt_submitted {
             if ($grade_eval['has_grade']) {
                 if ($grade_eval['is_lowscore']) {
                     if (!$has_lowscore_record) {
-                        // Điểm hiệu lực <= 65% -> thêm bản ghi chờ gợi ý tài liệu loại lowscore.
+                        // Điểm hiệu lực <= ngưỡng điểm thấp cấu hình của quiz -> thêm bản ghi chờ gợi ý tài liệu loại lowscore.
                         $courseid = (int)$grade_eval['courseid'];
                         if ($courseid > 0) {
                             $new_doc_needed = new \stdClass();
@@ -100,7 +100,7 @@ class attempt_submitted {
                         }
                     }
                 } else if ($has_lowscore_record) {
-                    // Điểm hiệu lực > 65% -> xóa cả bảng con references và bản ghi content loại lowscore.
+                    // Điểm hiệu lực > ngưỡng điểm thấp cấu hình của quiz -> xóa cả bảng con references và bản ghi content loại lowscore.
                     \local_mychatbot\quiz_grade_helper::cleanup_lowscore_suggestions($userid, $quizid);
                 }
             }

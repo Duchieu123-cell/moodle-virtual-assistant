@@ -4,18 +4,31 @@ namespace local_mychatbot;
 defined('MOODLE_INTERNAL') || die();
 
 /**
- * Quản lý cài đặt cho phép gợi ý tài liệu ôn tập loại "new" (trước khi học viên làm bài) cho từng Quiz.
- * Mặc định TẮT (DEFAULT_ALLOW_NEW = 0) để tránh lộ kiến thức đề kiểm tra; loại "lowscore" luôn được giữ nguyên.
+ * Quản lý cài đặt gợi ý tài liệu ôn tập cho từng Quiz:
+ * - Bật/tắt gợi ý loại "new" (trước khi học viên làm bài), mặc định TẮT (DEFAULT_ALLOW_NEW = 0).
+ * - Ngưỡng phần trăm điểm thấp (lowscore_threshold) để kích hoạt gợi ý loại "lowscore", mặc định 65.0%.
  */
 class quiz_doc_settings {
     /** @var int Mặc định TẮT cho quiz mới tạo hoặc chưa được giảng viên cấu hình. */
     public const DEFAULT_ALLOW_NEW = 0;
+
+    /** @var float Ngưỡng phần trăm điểm thấp mặc định (<= 65.0%) kích hoạt gợi ý loại "lowscore". */
+    public const DEFAULT_LOWSCORE_THRESHOLD = 65.0;
+
+    /** @var float Giá trị ngưỡng điểm thấp tối thiểu hợp lệ (%). */
+    public const MIN_LOWSCORE_THRESHOLD = 0.0;
+
+    /** @var float Giá trị ngưỡng điểm thấp tối đa hợp lệ (% — giới hạn 99% để học viên đạt 100% không bị gắn lowscore). */
+    public const MAX_LOWSCORE_THRESHOLD = 99.0;
 
     /** @var string Tên bảng lưu cấu hình theo từng Quiz. */
     public const TABLE = 'local_mychatbot_quiz_doc_settings';
 
     /** @var bool|null Cache kiểm tra bảng tồn tại trong vòng đời 1 request. */
     private static $tableexists = null;
+
+    /** @var bool|null Cache kiểm tra cột lowscore_threshold đã tồn tại trong vòng đời 1 request. */
+    private static $thresholdcolready = null;
 
     /**
      * Kiểm tra bảng cài đặt đã tồn tại trong CSDL chưa (tránh lỗi trước khi admin chạy Notifications upgrade).
@@ -30,6 +43,75 @@ class quiz_doc_settings {
             self::$tableexists = $dbman->table_exists(new \xmldb_table(self::TABLE));
         }
         return (bool)self::$tableexists;
+    }
+
+    /**
+     * Kiểm tra cột lowscore_threshold đã tồn tại trên bảng cài đặt chưa (tránh lỗi SQL trước khi chạy upgrade 2026120501).
+     *
+     * @return bool
+     */
+    public static function threshold_column_ready(): bool {
+        global $DB;
+
+        if (!self::table_ready()) {
+            return false;
+        }
+        if (self::$thresholdcolready === null) {
+            $dbman = $DB->get_manager();
+            $table = new \xmldb_table(self::TABLE);
+            $field = new \xmldb_field('lowscore_threshold');
+            self::$thresholdcolready = $dbman->field_exists($table, $field);
+        }
+        return (bool)self::$thresholdcolready;
+    }
+
+    /**
+     * Chuẩn hóa và kiểm tra tính hợp lệ của ngưỡng điểm thấp (%).
+     *
+     * @param float $threshold
+     * @return float
+     * @throws \moodle_exception
+     */
+    public static function normalize_threshold(float $threshold): float {
+        if (!is_finite($threshold) || $threshold < self::MIN_LOWSCORE_THRESHOLD || $threshold > self::MAX_LOWSCORE_THRESHOLD) {
+            throw new \moodle_exception(
+                'Ngưỡng phần trăm điểm thấp phải nằm trong khoảng ' .
+                self::format_threshold(self::MIN_LOWSCORE_THRESHOLD) . '% đến ' .
+                self::format_threshold(self::MAX_LOWSCORE_THRESHOLD) . '%.'
+            );
+        }
+        return round($threshold, 2);
+    }
+
+    /**
+     * Định dạng số ngưỡng gọn gàng cho thông báo (ví dụ 65.00 -> "65", 65.50 -> "65.5").
+     *
+     * @param float $threshold
+     * @return string
+     */
+    public static function format_threshold(float $threshold): string {
+        $formatted = rtrim(rtrim(number_format(round($threshold, 2), 2, '.', ''), '0'), '.');
+        return ($formatted === '' || $formatted === '-0') ? '0' : $formatted;
+    }
+
+    /**
+     * Lấy ngưỡng phần trăm điểm thấp đã cấu hình cho 1 quiz (mặc định 65.0%).
+     *
+     * @param int $quizid
+     * @return float
+     */
+    public static function get_lowscore_threshold(int $quizid): float {
+        global $DB;
+
+        if ($quizid <= 0 || !self::threshold_column_ready()) {
+            return self::DEFAULT_LOWSCORE_THRESHOLD;
+        }
+
+        $record = $DB->get_record(self::TABLE, ['quizid' => $quizid], 'lowscore_threshold', IGNORE_MISSING);
+        if (!$record || $record->lowscore_threshold === null) {
+            return self::DEFAULT_LOWSCORE_THRESHOLD;
+        }
+        return round((float)$record->lowscore_threshold, 2);
     }
 
     /**
@@ -158,6 +240,9 @@ class quiz_doc_settings {
             $record->quizid = $quizid;
             $record->courseid = $courseid;
             $record->allow_new_doc_suggest = $value;
+            if (self::threshold_column_ready()) {
+                $record->lowscore_threshold = self::DEFAULT_LOWSCORE_THRESHOLD;
+            }
             $record->usermodified = $userid;
             $record->timemodified = $now;
             $DB->insert_record(self::TABLE, $record);
@@ -195,5 +280,93 @@ class quiz_doc_settings {
         }
 
         return $count;
+    }
+
+    /**
+     * Lưu (upsert) ngưỡng phần trăm điểm thấp cho 1 quiz và đồng bộ ngay các bản ghi "lowscore" của học viên.
+     *
+     * @param int $quizid
+     * @param int $courseid
+     * @param float $threshold
+     * @param int $userid
+     * @return array{old_threshold: float, new_threshold: float, added_count: int, removed_count: int}
+     */
+    public static function set_quiz_threshold(int $quizid, int $courseid, float $threshold, int $userid): array {
+        global $DB;
+
+        $newthreshold = self::normalize_threshold($threshold);
+        $oldthreshold = self::get_lowscore_threshold($quizid);
+        $now = time();
+
+        $existing = $DB->get_record(self::TABLE, ['quizid' => $quizid], 'id', IGNORE_MISSING);
+        if ($existing) {
+            $update = new \stdClass();
+            $update->id = (int)$existing->id;
+            $update->courseid = $courseid;
+            $update->lowscore_threshold = $newthreshold;
+            $update->usermodified = $userid;
+            $update->timemodified = $now;
+            $DB->update_record(self::TABLE, $update);
+        } else {
+            $record = new \stdClass();
+            $record->quizid = $quizid;
+            $record->courseid = $courseid;
+            $record->allow_new_doc_suggest = self::DEFAULT_ALLOW_NEW;
+            $record->lowscore_threshold = $newthreshold;
+            $record->usermodified = $userid;
+            $record->timemodified = $now;
+            $DB->insert_record(self::TABLE, $record);
+        }
+
+        $sync = quiz_grade_helper::sync_lowscore_for_quiz_threshold_change($quizid, $oldthreshold, $newthreshold);
+
+        return [
+            'old_threshold' => $oldthreshold,
+            'new_threshold' => $newthreshold,
+            'added_count'   => (int)$sync['added_count'],
+            'removed_count' => (int)$sync['removed_count'],
+        ];
+    }
+
+    /**
+     * Áp dụng đồng loạt một ngưỡng phần trăm điểm thấp cho toàn bộ quiz đang hoạt động trong 1 khóa học,
+     * đồng thời đối chiếu lại bản ghi "lowscore" cho từng quiz theo đúng ngưỡng cũ/mới của từng quiz.
+     *
+     * @param int $courseid
+     * @param float $threshold
+     * @param int $userid
+     * @return array{updated_count: int, new_threshold: float, added_count: int, removed_count: int}
+     */
+    public static function set_course_thresholds(int $courseid, float $threshold, int $userid): array {
+        global $DB;
+
+        $newthreshold = self::normalize_threshold($threshold);
+
+        $sql = "SELECT q.id AS quizid
+                FROM {quiz} AS q
+                JOIN {course_modules} AS cm ON q.id = cm.instance AND cm.course = q.course
+                JOIN {modules} AS m ON cm.module = m.id
+                WHERE q.course = :courseid
+                AND m.name = 'quiz'
+                AND cm.deletioninprogress = 0";
+
+        $quizzes = $DB->get_records_sql($sql, ['courseid' => $courseid]);
+        $updatedcount = 0;
+        $totaladded = 0;
+        $totalremoved = 0;
+
+        foreach ($quizzes as $q) {
+            $res = self::set_quiz_threshold((int)$q->quizid, $courseid, $newthreshold, $userid);
+            $updatedcount++;
+            $totaladded += (int)$res['added_count'];
+            $totalremoved += (int)$res['removed_count'];
+        }
+
+        return [
+            'updated_count' => $updatedcount,
+            'new_threshold' => $newthreshold,
+            'added_count'   => $totaladded,
+            'removed_count' => $totalremoved,
+        ];
     }
 }

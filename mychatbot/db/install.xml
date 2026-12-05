@@ -303,12 +303,13 @@
       </KEYS>
     </TABLE>
 
-    <TABLE NAME="local_mychatbot_quiz_doc_settings" COMMENT="Stores per-quiz teacher toggle for allowing type=new study document suggestions">
+    <TABLE NAME="local_mychatbot_quiz_doc_settings" COMMENT="Stores per-quiz teacher settings for study document suggestions and lowscore threshold">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="quizid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="allow_new_doc_suggest" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="lowscore_threshold" TYPE="number" LENGTH="5" DECIMALS="2" NOTNULL="true" DEFAULT="65.00" SEQUENCE="false"/>
         <FIELD NAME="usermodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>

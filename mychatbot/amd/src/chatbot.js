@@ -2569,6 +2569,244 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
+     * Định dạng giá trị ngưỡng phần trăm điểm thấp gọn gàng (65.00 -> "65", 65.50 -> "65.5")
+     * @param {number} value
+     * @returns {string}
+     */
+    function formatThresholdValue(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num)) {
+            return '65';
+        }
+        const rounded = Math.round(num * 100) / 100;
+        return String(rounded);
+    }
+
+    /**
+     * Parse và validate giá trị ngưỡng điểm thấp từ ô input
+     * @param {string|number} raw
+     * @param {number} minVal
+     * @param {number} maxVal
+     * @returns {number|null}
+     */
+    function parseThresholdInput(raw, minVal, maxVal) {
+        const text = String(raw === undefined || raw === null ? '' : raw).trim().replace(',', '.');
+        if (text === '') {
+            return null;
+        }
+        const parsed = Number(text);
+        if (!Number.isFinite(parsed) || parsed < minVal || parsed > maxVal) {
+            return null;
+        }
+        return Math.round(parsed * 100) / 100;
+    }
+
+    /**
+     * Đồng bộ trạng thái UI của cụm cài đặt ngưỡng điểm thấp trên 1 dòng quiz
+     * @param {jQuery} row
+     * @param {number} savedThreshold
+     * @param {number} defaultThreshold
+     */
+    function updateQuizThresholdRowUI(row, savedThreshold, defaultThreshold) {
+        const ctrl = row.find('.qds-threshold-ctrl');
+        const input = row.find('.qds-threshold-input');
+        const saveBtn = row.find('.qds-threshold-save-btn');
+        const resetBtn = row.find('.qds-threshold-reset-btn');
+        const normalizedSaved = Math.round(Number(savedThreshold) * 100) / 100;
+        const normalizedDefault = Math.round(Number(defaultThreshold) * 100) / 100;
+        const isCustom = Math.abs(normalizedSaved - normalizedDefault) >= 0.005;
+
+        input.val(formatThresholdValue(normalizedSaved));
+        ctrl.removeClass('is-dirty is-invalid is-saving').toggleClass('is-custom', isCustom);
+        saveBtn
+            .prop('disabled', true)
+            .html('<i class="fa-solid fa-check"></i><span>Lưu</span>');
+        resetBtn.toggleClass('d-none', !isCustom);
+    }
+
+    /**
+     * Kiểm tra trạng thái dirty/invalid khi giảng viên nhập thay đổi ngưỡng điểm thấp trên 1 dòng quiz
+     * @param {jQuery} shell
+     * @param {Object} quizObj
+     * @param {jQuery} row
+     */
+    function syncQuizThresholdDirtyState(shell, quizObj, row) {
+        const state = shell.data('qdsState') || {};
+        const minVal = Number.isFinite(state.minThreshold) ? state.minThreshold : 0;
+        const maxVal = Number.isFinite(state.maxThreshold) ? state.maxThreshold : 99;
+        const saved = Math.round(Number(quizObj.lowscore_threshold) * 100) / 100;
+        const ctrl = row.find('.qds-threshold-ctrl');
+        const input = row.find('.qds-threshold-input');
+        const saveBtn = row.find('.qds-threshold-save-btn');
+
+        const parsed = parseThresholdInput(input.val(), minVal, maxVal);
+        if (parsed === null) {
+            ctrl.addClass('is-invalid').removeClass('is-dirty');
+            saveBtn
+                .prop('disabled', true)
+                .attr('title', `Nhập giá trị hợp lệ từ ${formatThresholdValue(minVal)}% đến ${formatThresholdValue(maxVal)}%`);
+            return;
+        }
+
+        const isDirty = Math.abs(parsed - saved) >= 0.005;
+        ctrl.removeClass('is-invalid').toggleClass('is-dirty', isDirty);
+        saveBtn
+            .prop('disabled', !isDirty)
+            .attr('title', isDirty ? 'Lưu ngưỡng điểm thấp mới (Enter)' : 'Ngưỡng hiện tại đã được lưu');
+    }
+
+    /**
+     * Gọi API lưu ngưỡng phần trăm điểm thấp cho 1 quiz và đồng bộ lại bản ghi lowscore của học viên
+     * @param {jQuery} shell
+     * @param {Object} courseObj
+     * @param {Object} quizObj
+     * @param {jQuery} row
+     * @param {number} targetThreshold
+     */
+    function saveSingleQuizThreshold(shell, courseObj, quizObj, row, targetThreshold) {
+        const state = shell.data('qdsState') || {};
+        const minVal = Number.isFinite(state.minThreshold) ? state.minThreshold : 0;
+        const maxVal = Number.isFinite(state.maxThreshold) ? state.maxThreshold : 99;
+        const defaultThreshold = Number.isFinite(state.defaultThreshold) ? state.defaultThreshold : 65;
+
+        const parsed = parseThresholdInput(targetThreshold, minVal, maxVal);
+        if (parsed === null) {
+            row.find('.qds-threshold-ctrl').addClass('is-invalid');
+            return;
+        }
+
+        const previousThreshold = Math.round(Number(quizObj.lowscore_threshold) * 100) / 100;
+        if (Math.abs(parsed - previousThreshold) < 0.005) {
+            updateQuizThresholdRowUI(row, previousThreshold, defaultThreshold);
+            return;
+        }
+
+        const ctrl = row.find('.qds-threshold-ctrl');
+        const input = row.find('.qds-threshold-input');
+        const saveBtn = row.find('.qds-threshold-save-btn');
+        const resetBtn = row.find('.qds-threshold-reset-btn');
+
+        ctrl.addClass('is-saving').removeClass('is-invalid');
+        input.prop('disabled', true);
+        saveBtn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i>');
+        resetBtn.prop('disabled', true);
+
+        ajax.call([{
+            methodname: 'local_mychatbot_update_quiz_lowscore_threshold',
+            args: {
+                courseid: Number(courseObj.courseid),
+                quizid: Number(quizObj.quizid),
+                threshold: parsed
+            },
+            done: function(res) {
+                const savedVal = (res && Number.isFinite(Number(res.new_threshold)))
+                    ? Number(res.new_threshold)
+                    : parsed;
+                quizObj.lowscore_threshold = savedVal;
+                input.prop('disabled', false);
+                resetBtn.prop('disabled', false);
+                updateQuizThresholdRowUI(row, savedVal, defaultThreshold);
+                if (res && res.message) {
+                    notification.addNotification({
+                        message: res.message,
+                        type: 'success'
+                    });
+                }
+            },
+            fail: function(ex) {
+                input.prop('disabled', false);
+                resetBtn.prop('disabled', false);
+                updateQuizThresholdRowUI(row, previousThreshold, defaultThreshold);
+                notification.exception(ex);
+            }
+        }]);
+    }
+
+    /**
+     * Gọi API áp dụng đồng loạt 1 ngưỡng điểm thấp cho toàn bộ quiz trong 1 khóa học
+     * @param {jQuery} shell
+     * @param {Object} courseObj
+     * @param {jQuery} card
+     * @param {number} targetThreshold
+     */
+    function saveCourseQuizThresholds(shell, courseObj, card, targetThreshold) {
+        if (!courseObj || !Array.isArray(courseObj.quizzes) || courseObj.quizzes.length === 0) {
+            return;
+        }
+        const state = shell.data('qdsState') || {};
+        const minVal = Number.isFinite(state.minThreshold) ? state.minThreshold : 0;
+        const maxVal = Number.isFinite(state.maxThreshold) ? state.maxThreshold : 99;
+        const defaultThreshold = Number.isFinite(state.defaultThreshold) ? state.defaultThreshold : 65;
+
+        const bulkWrap = card.find('.qds-bulk-threshold');
+        const bulkInput = card.find('.qds-bulk-threshold-input');
+        const bulkApplyBtn = card.find('.qds-bulk-threshold-btn');
+
+        const parsed = parseThresholdInput(targetThreshold, minVal, maxVal);
+        if (parsed === null) {
+            bulkWrap.addClass('is-invalid');
+            return;
+        }
+        bulkWrap.removeClass('is-invalid');
+
+        const rowInputs = card.find('.qds-threshold-input');
+        const rowSaveBtns = card.find('.qds-threshold-save-btn');
+        const rowResetBtns = card.find('.qds-threshold-reset-btn');
+
+        bulkInput.prop('disabled', true);
+        bulkApplyBtn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i>');
+        rowInputs.prop('disabled', true);
+        rowSaveBtns.prop('disabled', true);
+        rowResetBtns.prop('disabled', true);
+
+        ajax.call([{
+            methodname: 'local_mychatbot_update_quiz_lowscore_threshold',
+            args: {
+                courseid: Number(courseObj.courseid),
+                quizid: 0,
+                threshold: parsed
+            },
+            done: function(res) {
+                const savedVal = (res && Number.isFinite(Number(res.new_threshold)))
+                    ? Number(res.new_threshold)
+                    : parsed;
+                bulkInput.val(formatThresholdValue(savedVal)).prop('disabled', false);
+                bulkApplyBtn.prop('disabled', false).text('Áp dụng');
+                rowInputs.prop('disabled', false);
+                rowResetBtns.prop('disabled', false);
+
+                courseObj.quizzes.forEach(function(q) {
+                    q.lowscore_threshold = savedVal;
+                    const row = card.find(`.qds-quiz-row[data-quizid="${q.quizid}"]`);
+                    if (row.length) {
+                        updateQuizThresholdRowUI(row, savedVal, defaultThreshold);
+                    }
+                });
+
+                if (res && res.message) {
+                    notification.addNotification({
+                        message: res.message,
+                        type: 'success'
+                    });
+                }
+            },
+            fail: function(ex) {
+                bulkInput.prop('disabled', false);
+                bulkApplyBtn.prop('disabled', false).text('Áp dụng');
+                rowInputs.prop('disabled', false);
+                rowResetBtns.prop('disabled', false);
+                courseObj.quizzes.forEach(function(q) {
+                    const row = card.find(`.qds-quiz-row[data-quizid="${q.quizid}"]`);
+                    if (row.length) {
+                        updateQuizThresholdRowUI(row, Number(q.lowscore_threshold), defaultThreshold);
+                    }
+                });
+                notification.exception(ex);
+            }
+        }]);
+    }
+
+    /**
      * Dựng khung giao diện Cài đặt Gợi ý Tài liệu Quiz cho giảng viên
      * @param {number} sessionToken
      * @returns {jQuery}
@@ -2592,8 +2830,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     <div class="qds-hero-note">
                         <i class="fa-solid fa-shield-halved"></i>
                         <span>
-                            Chỉ kiểm soát gợi ý tài liệu <strong>trước khi làm quiz</strong> — mặc định là tắt gợi ý.
-                            Khi học viên nộp bài và kết quả làm bài không tốt thì vẫn nhận gợi ý tài liệu.
+                            Bật/tắt gợi ý tài liệu <strong>trước khi làm bài</strong> (mặc định tắt) và tùy chỉnh
+                            <strong>ngưỡng điểm thấp</strong> (mặc định <strong>65%</strong>) kích hoạt gợi ý ôn tập sau khi nộp bài.
                         </span>
                     </div>
                     <div class="qds-kpi-grid">
@@ -2639,7 +2877,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         shell.data('qdsState', {
             courses: [],
             search: '',
-            filter: 'all'
+            filter: 'all',
+            defaultThreshold: 65,
+            minThreshold: 0,
+            maxThreshold: 99
         });
 
         const setFilterMode = function(mode) {
@@ -2696,6 +2937,18 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
         const state = shell.data('qdsState');
         state.courses = courses;
+        state.defaultThreshold = (data && Number.isFinite(Number(data.default_lowscore_threshold)))
+            ? Number(data.default_lowscore_threshold)
+            : 65;
+        state.minThreshold = (data && Number.isFinite(Number(data.min_lowscore_threshold)))
+            ? Number(data.min_lowscore_threshold)
+            : 0;
+        state.maxThreshold = (data && Number.isFinite(Number(data.max_lowscore_threshold)))
+            ? Number(data.max_lowscore_threshold)
+            : 99;
+        const defaultThreshold = state.defaultThreshold;
+        const minThreshold = state.minThreshold;
+        const maxThreshold = state.maxThreshold;
 
         shell.find('.qrh-refresh-btn').prop('disabled', false).removeClass('is-spinning');
 
@@ -2753,10 +3006,32 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             } else {
                 const bulkBar = $(`
                     <div class="qds-bulk-bar">
-                        <span>Thao tác nhanh (${quizzes.length} quiz)</span>
-                        <div class="qds-bulk-actions">
-                            <button type="button" class="qds-bulk-btn is-enable" data-bulk-allow="1">Bật tất cả</button>
-                            <button type="button" class="qds-bulk-btn is-disable" data-bulk-allow="0">Tắt tất cả</button>
+                        <div class="qds-bulk-row">
+                            <span>Thao tác nhanh (${quizzes.length} quiz)</span>
+                            <div class="qds-bulk-actions">
+                                <button type="button" class="qds-bulk-btn is-enable" data-bulk-allow="1">Bật tất cả</button>
+                                <button type="button" class="qds-bulk-btn is-disable" data-bulk-allow="0">Tắt tất cả</button>
+                            </div>
+                        </div>
+                        <div class="qds-bulk-row qds-bulk-threshold">
+                            <span class="qds-bulk-threshold-label">
+                                <i class="fa-solid fa-chart-line"></i>
+                                Ngưỡng cả khóa
+                            </span>
+                            <div class="qds-bulk-threshold-controls">
+                                <div class="qds-threshold-input-wrap is-compact">
+                                    <span class="qds-threshold-op">&le;</span>
+                                    <input type="number"
+                                           class="qds-bulk-threshold-input"
+                                           min="${minThreshold}"
+                                           max="${maxThreshold}"
+                                           step="1"
+                                           value="${formatThresholdValue(defaultThreshold)}"
+                                           aria-label="Áp dụng ngưỡng điểm thấp cho cả khóa ${escapeHtml(course.coursename)}">
+                                    <span class="qds-threshold-unit">%</span>
+                                </div>
+                                <button type="button" class="qds-bulk-threshold-btn" title="Áp dụng ngưỡng điểm thấp cho toàn bộ quiz trong khóa học">Áp dụng</button>
+                            </div>
                         </div>
                     </div>
                 `);
@@ -2766,12 +3041,34 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     toggleCourseQuizDocSettings(shell, course, card, allowAll);
                 });
 
+                const bulkThresholdInput = bulkBar.find('.qds-bulk-threshold-input');
+                const bulkThresholdBtn = bulkBar.find('.qds-bulk-threshold-btn');
+                bulkThresholdInput.on('input', function() {
+                    const valid = parseThresholdInput($(this).val(), minThreshold, maxThreshold) !== null;
+                    bulkBar.find('.qds-bulk-threshold').toggleClass('is-invalid', !valid);
+                    bulkThresholdBtn.prop('disabled', !valid);
+                });
+                bulkThresholdInput.on('keydown', function(e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        saveCourseQuizThresholds(shell, course, card, $(this).val());
+                    }
+                });
+                bulkThresholdBtn.on('click', function() {
+                    saveCourseQuizThresholds(shell, course, card, bulkThresholdInput.val());
+                });
+
                 bodyEl.append(bulkBar);
 
                 const quizListEl = $('<div>').addClass('qds-quiz-list');
                 quizzes.forEach(function(quiz) {
                     const cmid = Number(quiz.cmid || 0);
                     const timeClose = Number(quiz.timeclose || 0);
+                    const savedThreshold = Number.isFinite(Number(quiz.lowscore_threshold))
+                        ? Number(quiz.lowscore_threshold)
+                        : defaultThreshold;
+                    quiz.lowscore_threshold = savedThreshold;
+
                     const deadlineLabel = timeClose > 0
                         ? `<i class="fa-regular fa-clock"></i> Đóng: ${escapeHtml(formatShortVnDateTime(timeClose))}`
                         : '<i class="fa-regular fa-clock"></i> Không giới hạn thời gian';
@@ -2784,28 +3081,77 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
                     const row = $(`
                         <div class="qds-quiz-row" data-quizid="${Number(quiz.quizid)}" data-quizname="${escapeHtml(quiz.quizname)}">
-                            <div class="qds-quiz-info">
-                                <div class="qds-quiz-title-row">
-                                    ${quizLinkHtml}
-                                    ${hiddenBadge}
+                            <div class="qds-quiz-top">
+                                <div class="qds-quiz-info">
+                                    <div class="qds-quiz-title-row">
+                                        ${quizLinkHtml}
+                                        ${hiddenBadge}
+                                    </div>
+                                    <div class="qds-quiz-meta">
+                                        <span class="qds-status-badge"></span>
+                                        <span>${deadlineLabel}</span>
+                                    </div>
                                 </div>
-                                <div class="qds-quiz-meta">
-                                    <span class="qds-status-badge"></span>
-                                    <span>${deadlineLabel}</span>
+                                <label class="qds-switch" title="Bật/tắt gợi ý tài liệu trước khi làm bài">
+                                    <input type="checkbox" role="switch" aria-label="Cho phép gợi ý tài liệu cho ${escapeHtml(quiz.quizname)}">
+                                    <span class="qds-switch-slider"></span>
+                                </label>
+                            </div>
+                            <div class="qds-threshold-row">
+                                <span class="qds-threshold-label">
+                                    <i class="fa-solid fa-chart-line"></i>
+                                    Ngưỡng điểm thấp
+                                </span>
+                                <div class="qds-threshold-ctrl">
+                                    <div class="qds-threshold-input-wrap">
+                                        <span class="qds-threshold-op">&le;</span>
+                                        <input type="number"
+                                               class="qds-threshold-input"
+                                               min="${minThreshold}"
+                                               max="${maxThreshold}"
+                                               step="1"
+                                               value="${formatThresholdValue(savedThreshold)}"
+                                               aria-label="Ngưỡng phần trăm điểm thấp cho ${escapeHtml(quiz.quizname)}">
+                                        <span class="qds-threshold-unit">%</span>
+                                    </div>
+                                    <button type="button" class="qds-threshold-save-btn" disabled title="Lưu ngưỡng điểm thấp (Enter)">
+                                        <i class="fa-solid fa-check"></i>
+                                        <span>Lưu</span>
+                                    </button>
+                                    <button type="button" class="qds-threshold-reset-btn d-none" title="Đặt lại về mặc định ${formatThresholdValue(defaultThreshold)}%">
+                                        <i class="fa-solid fa-rotate-left"></i>
+                                    </button>
                                 </div>
                             </div>
-                            <label class="qds-switch" title="Bật/tắt gợi ý tài liệu trước khi làm bài">
-                                <input type="checkbox" role="switch" aria-label="Cho phép gợi ý tài liệu cho ${escapeHtml(quiz.quizname)}">
-                                <span class="qds-switch-slider"></span>
-                            </label>
                         </div>
                     `);
 
                     updateQuizDocRowUI(row, Boolean(quiz.allow_new_doc_suggest));
+                    updateQuizThresholdRowUI(row, savedThreshold, defaultThreshold);
 
                     row.find('.qds-switch input[type="checkbox"]').on('change', function() {
                         const targetAllowed = $(this).prop('checked');
                         toggleSingleQuizDocSetting(shell, course, quiz, row, targetAllowed);
+                    });
+
+                    const thresholdInput = row.find('.qds-threshold-input');
+                    thresholdInput.on('input', function() {
+                        syncQuizThresholdDirtyState(shell, quiz, row);
+                    });
+                    thresholdInput.on('keydown', function(e) {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            saveSingleQuizThreshold(shell, course, quiz, row, $(this).val());
+                        } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            updateQuizThresholdRowUI(row, Number(quiz.lowscore_threshold), defaultThreshold);
+                        }
+                    });
+                    row.find('.qds-threshold-save-btn').on('click', function() {
+                        saveSingleQuizThreshold(shell, course, quiz, row, thresholdInput.val());
+                    });
+                    row.find('.qds-threshold-reset-btn').on('click', function() {
+                        saveSingleQuizThreshold(shell, course, quiz, row, defaultThreshold);
                     });
 
                     quizListEl.append(row);

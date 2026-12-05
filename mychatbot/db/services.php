@@ -151,4 +151,11 @@ $functions = [
         'ajax'         => true,
         'capabilities' => 'local/mychatbot:use',
     ],
+    'local_mychatbot_update_quiz_lowscore_threshold' => [
+        'classname'    => '\local_mychatbot\external\update_quiz_lowscore_threshold',
+        'description'  => 'Update the per-quiz (or course-wide) low-score percentage threshold and reconcile student lowscore suggestions.',
+        'type'         => 'write',
+        'ajax'         => true,
+        'capabilities' => 'local/mychatbot:use',
+    ],
 ];

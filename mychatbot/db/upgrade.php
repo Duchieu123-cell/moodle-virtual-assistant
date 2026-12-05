@@ -366,17 +366,13 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
             $dbman->create_table($table);
         }
 
-        // Lưu điểm nâng cấp (báo cho Moodle biết đã nâng cấp thành công đến phiên bản này)
-        upgrade_plugin_savepoint(true, $newversion, 'local', 'mychatbot');
-    }
-
-    if ($oldversion < 2026120401) {
         // Tạo bảng lưu cài đặt bật/tắt gợi ý tài liệu loại "new" cho từng Quiz (không xóa dữ liệu cũ).
         $table = new xmldb_table('local_mychatbot_quiz_doc_settings');
         $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
         $table->add_field('quizid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_field('courseid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_field('allow_new_doc_suggest', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('lowscore_threshold', XMLDB_TYPE_NUMBER, '5, 2', null, XMLDB_NOTNULL, null, '65.00');
         $table->add_field('usermodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
         $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
@@ -385,10 +381,14 @@ function xmldb_local_mychatbot_upgrade($oldversion): bool {
 
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
+        } else {
+            $dbman->drop_table($table);
+            $dbman->create_table($table);
         }
 
-        upgrade_plugin_savepoint(true, 2026120401, 'local', 'mychatbot');
+        // Lưu điểm nâng cấp (báo cho Moodle biết đã nâng cấp thành công đến phiên bản này)
+        upgrade_plugin_savepoint(true, $newversion, 'local', 'mychatbot');
     }
-
+    
     return true;
 }

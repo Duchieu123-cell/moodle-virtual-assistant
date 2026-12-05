@@ -30,7 +30,13 @@ class get_teacher_quiz_doc_settings extends external_api {
         $enrolled_courses = enrol_get_users_courses($userid, true, 'id, fullname, shortname');
         $courses_result = [];
         $table_ready = quiz_doc_settings::table_ready();
+        $threshold_ready = quiz_doc_settings::threshold_column_ready();
         $default_allow = (quiz_doc_settings::DEFAULT_ALLOW_NEW === 1);
+        $default_threshold = quiz_doc_settings::DEFAULT_LOWSCORE_THRESHOLD;
+
+        $threshold_select = $threshold_ready
+            ? ",\n                                s.lowscore_threshold AS lowscore_threshold"
+            : '';
 
         $sql_with_settings = "SELECT
                                 q.id AS quizid,
@@ -39,7 +45,7 @@ class get_teacher_quiz_doc_settings extends external_api {
                                 q.timeopen AS timeopen,
                                 q.timeclose AS timeclose,
                                 cm.visible AS visible,
-                                s.allow_new_doc_suggest AS allow_new_doc_suggest
+                                s.allow_new_doc_suggest AS allow_new_doc_suggest{$threshold_select}
                             FROM {quiz} AS q
                             JOIN {course_modules} AS cm ON q.id = cm.instance AND cm.course = q.course
                             JOIN {modules} AS m ON cm.module = m.id
@@ -85,6 +91,10 @@ class get_teacher_quiz_doc_settings extends external_api {
                 if ($table_ready && isset($row->allow_new_doc_suggest) && $row->allow_new_doc_suggest !== null) {
                     $allowed = ((int)$row->allow_new_doc_suggest === 1);
                 }
+                $threshold = $default_threshold;
+                if ($threshold_ready && isset($row->lowscore_threshold) && $row->lowscore_threshold !== null) {
+                    $threshold = round((float)$row->lowscore_threshold, 2);
+                }
                 $quizzes[] = [
                     'quizid'                => (int)$row->quizid,
                     'cmid'                  => (int)$row->cmid,
@@ -93,6 +103,7 @@ class get_teacher_quiz_doc_settings extends external_api {
                     'timeclose'             => (int)$row->timeclose,
                     'visible'               => ((int)$row->visible === 1),
                     'allow_new_doc_suggest' => $allowed,
+                    'lowscore_threshold'    => $threshold,
                 ];
             }
 
@@ -104,15 +115,21 @@ class get_teacher_quiz_doc_settings extends external_api {
         }
 
         return [
-            'default_allow_new' => $default_allow,
-            'courses'           => $courses_result,
+            'default_allow_new'          => $default_allow,
+            'default_lowscore_threshold' => $default_threshold,
+            'min_lowscore_threshold'     => quiz_doc_settings::MIN_LOWSCORE_THRESHOLD,
+            'max_lowscore_threshold'     => quiz_doc_settings::MAX_LOWSCORE_THRESHOLD,
+            'courses'                    => $courses_result,
         ];
     }
 
     public static function execute_returns() {
         return new external_single_structure([
-            'default_allow_new' => new external_value(PARAM_BOOL, 'Default policy for unconfigured quizzes'),
-            'courses'           => new external_multiple_structure(
+            'default_allow_new'          => new external_value(PARAM_BOOL, 'Default policy for unconfigured quizzes'),
+            'default_lowscore_threshold' => new external_value(PARAM_FLOAT, 'Default low-score percentage threshold'),
+            'min_lowscore_threshold'     => new external_value(PARAM_FLOAT, 'Minimum allowed low-score percentage threshold'),
+            'max_lowscore_threshold'     => new external_value(PARAM_FLOAT, 'Maximum allowed low-score percentage threshold'),
+            'courses'                    => new external_multiple_structure(
                 new external_single_structure([
                     'courseid'   => new external_value(PARAM_INT, 'Course ID'),
                     'coursename' => new external_value(PARAM_RAW, 'Course full name'),
@@ -125,6 +142,7 @@ class get_teacher_quiz_doc_settings extends external_api {
                             'timeclose'             => new external_value(PARAM_INT, 'Quiz close timestamp'),
                             'visible'               => new external_value(PARAM_BOOL, 'Whether quiz is visible to students'),
                             'allow_new_doc_suggest' => new external_value(PARAM_BOOL, 'Whether type=new doc suggestions are enabled'),
+                            'lowscore_threshold'    => new external_value(PARAM_FLOAT, 'Low-score percentage threshold for type=lowscore suggestions'),
                         ])
                     ),
                 ])

@@ -20,7 +20,7 @@ class quiz_grade_helper {
     /** @var int Khớp hằng số Moodle QUIZ_ATTEMPTLAST (lần nộp cuối cùng). */
     public const ATTEMPT_LAST = 4;
 
-    /** @var float Ngưỡng phần trăm điểm thấp (<= 65%) kích hoạt gợi ý tài liệu ôn tập. */
+    /** @var float Ngưỡng phần trăm điểm thấp mặc định (<= 65.0%) kích hoạt gợi ý tài liệu ôn tập. */
     public const LOW_SCORE_THRESHOLD = 65.0;
 
     /**
@@ -74,10 +74,11 @@ class quiz_grade_helper {
     }
 
     /**
-     * Đánh giá điểm hiệu lực của 1 học viên trên 1 quiz theo đúng grademethod của quiz đó.
+     * Đánh giá điểm hiệu lực của 1 học viên trên 1 quiz theo đúng grademethod và ngưỡng điểm thấp cấu hình của quiz đó.
      *
      * @param int $quizid
      * @param int $userid
+     * @param float|null $thresholdoverride Nếu truyền vào thì dùng thay vì truy vấn ngưỡng từ DB
      * @return array{
      *     has_grade: bool,
      *     is_lowscore: bool,
@@ -88,11 +89,16 @@ class quiz_grade_helper {
      *     quiz_sumgrades: float,
      *     display_grade: float|null,
      *     display_max_grade: float,
-     *     percentage: float|null
+     *     percentage: float|null,
+     *     threshold: float
      * }
      */
-    public static function evaluate_user_quiz_grade(int $quizid, int $userid): array {
+    public static function evaluate_user_quiz_grade(int $quizid, int $userid, ?float $thresholdoverride = null): array {
         global $DB;
+
+        $threshold = ($thresholdoverride !== null)
+            ? round($thresholdoverride, 2)
+            : (($quizid > 0) ? quiz_doc_settings::get_lowscore_threshold($quizid) : self::LOW_SCORE_THRESHOLD);
 
         $empty = [
             'has_grade'         => false,
@@ -105,6 +111,7 @@ class quiz_grade_helper {
             'display_grade'     => null,
             'display_max_grade' => 0.0,
             'percentage'        => null,
+            'threshold'         => $threshold,
         ];
 
         if ($quizid <= 0 || $userid <= 0) {
@@ -169,12 +176,187 @@ class quiz_grade_helper {
 
         return array_merge($base, [
             'has_grade'         => true,
-            'is_lowscore'       => ($percentage <= self::LOW_SCORE_THRESHOLD),
+            'is_lowscore'       => ($percentage <= $threshold),
             'raw_grade'         => $rawgrade,
             'display_grade'     => $displaygrade,
             'display_max_grade' => $displaymax,
             'percentage'        => $percentage,
+            'threshold'         => $threshold,
         ]);
+    }
+
+    /**
+     * Đồng bộ hàng loạt bản ghi gợi ý loại "lowscore" của học viên khi giảng viên thay đổi ngưỡng điểm thấp của 1 quiz:
+     * - Nếu ngưỡng TĂNG (new > old): kiểm tra các học viên chưa có bản ghi lowscore và thêm bản ghi nếu điểm hiệu lực <= newthreshold.
+     * - Nếu ngưỡng GIẢM (new < old): kiểm tra các học viên đang có bản ghi lowscore và xóa (kèm references con) nếu điểm hiệu lực > newthreshold.
+     * Tuyệt đối KHÔNG đụng tới bản ghi loại "new".
+     *
+     * @param int $quizid
+     * @param float $oldthreshold
+     * @param float $newthreshold
+     * @return array{added_count: int, removed_count: int}
+     */
+    public static function sync_lowscore_for_quiz_threshold_change(
+        int $quizid,
+        float $oldthreshold,
+        float $newthreshold
+    ): array {
+        global $DB;
+
+        $summary = [
+            'added_count'   => 0,
+            'removed_count' => 0,
+        ];
+
+        if ($quizid <= 0 || abs($newthreshold - $oldthreshold) < 0.0001) {
+            return $summary;
+        }
+
+        $quiz = $DB->get_record(
+            'quiz',
+            ['id' => $quizid],
+            'id, course, grademethod, sumgrades',
+            IGNORE_MISSING
+        );
+        if (!$quiz) {
+            return $summary;
+        }
+
+        $courseid = (int)$quiz->course;
+        $grademethod = (int)$quiz->grademethod;
+        $quizsumgrades = (float)$quiz->sumgrades;
+
+        if ($newthreshold > $oldthreshold) {
+            // NGƯỠNG TĂNG: kiểm tra các học viên active đã hoàn thành bài nhưng chưa có bản ghi lowscore.
+            if ($quizsumgrades <= 0.0 || $courseid <= 0) {
+                return $summary;
+            }
+
+            $sql = "SELECT qa.id, qa.userid, qa.attempt, qa.sumgrades
+                    FROM {quiz_attempts} AS qa
+                    JOIN {user} AS u ON u.id = qa.userid AND u.deleted = 0
+                    WHERE qa.quiz = :quizid
+                      AND qa.state = 'finished'
+                      AND qa.preview = 0
+                    ORDER BY qa.userid ASC, qa.attempt ASC, qa.id ASC";
+            $attempts = $DB->get_records_sql($sql, ['quizid' => $quizid]);
+            if (empty($attempts)) {
+                return $summary;
+            }
+
+            $attemptsbyuser = [];
+            foreach ($attempts as $att) {
+                $attemptsbyuser[(int)$att->userid][] = $att;
+            }
+
+            $existinguids = $DB->get_fieldset_select(
+                'local_mychatbot_quiz_doc_suggestion_content',
+                'userid',
+                'quizid = :quizid AND type = :type',
+                ['quizid' => $quizid, 'type' => 'lowscore']
+            );
+            $existingmap = array_flip(array_map('intval', $existinguids));
+            $coursecontext = \context_course::instance($courseid);
+            $now = time();
+
+            foreach ($attemptsbyuser as $uid => $userattempts) {
+                if (isset($existingmap[$uid])) {
+                    continue;
+                }
+                if (
+                    !is_enrolled($coursecontext, $uid, '', true) ||
+                    has_capability('moodle/course:update', $coursecontext, $uid) ||
+                    has_capability('moodle/grade:viewall', $coursecontext, $uid)
+                ) {
+                    continue;
+                }
+
+                $rawgrade = self::compute_raw_grade_from_attempts($grademethod, $userattempts);
+                if ($rawgrade === null) {
+                    continue;
+                }
+
+                $percentage = round(($rawgrade / $quizsumgrades) * 100.0, 4);
+                if ($percentage <= $newthreshold) {
+                    $record = new \stdClass();
+                    $record->userid = $uid;
+                    $record->quizid = $quizid;
+                    $record->courseid = $courseid;
+                    $record->content = '...';
+                    $record->timecreated = $now;
+                    $record->latest = 1;
+                    $record->type = 'lowscore';
+                    $DB->insert_record('local_mychatbot_quiz_doc_suggestion_content', $record);
+                    $summary['added_count']++;
+                }
+            }
+
+            return $summary;
+        }
+
+        // NGƯỠNG GIẢM: kiểm tra các học viên đang có bản ghi lowscore và xóa nếu điểm hiện đã > newthreshold.
+        $existingrows = $DB->get_records(
+            'local_mychatbot_quiz_doc_suggestion_content',
+            ['quizid' => $quizid, 'type' => 'lowscore'],
+            '',
+            'id, userid'
+        );
+        if (empty($existingrows)) {
+            return $summary;
+        }
+
+        $contentidsbyuser = [];
+        foreach ($existingrows as $row) {
+            $contentidsbyuser[(int)$row->userid][] = (int)$row->id;
+        }
+
+        $targetuids = array_keys($contentidsbyuser);
+        list($insql, $inparams) = $DB->get_in_or_equal($targetuids, SQL_PARAMS_NAMED, 'uid');
+        $inparams['quizid'] = $quizid;
+
+        $sql = "SELECT qa.id, qa.userid, qa.attempt, qa.sumgrades
+                FROM {quiz_attempts} AS qa
+                WHERE qa.quiz = :quizid
+                  AND qa.userid {$insql}
+                  AND qa.state = 'finished'
+                  AND qa.preview = 0
+                ORDER BY qa.userid ASC, qa.attempt ASC, qa.id ASC";
+        $attempts = $DB->get_records_sql($sql, $inparams);
+
+        $attemptsbyuser = [];
+        foreach ($attempts as $att) {
+            $attemptsbyuser[(int)$att->userid][] = $att;
+        }
+
+        $contentidstodelete = [];
+        foreach ($contentidsbyuser as $uid => $cids) {
+            $userattempts = $attemptsbyuser[$uid] ?? [];
+            if (empty($userattempts) || $quizsumgrades <= 0.0) {
+                $contentidstodelete = array_merge($contentidstodelete, $cids);
+                $summary['removed_count']++;
+                continue;
+            }
+
+            $rawgrade = self::compute_raw_grade_from_attempts($grademethod, $userattempts);
+            if ($rawgrade === null) {
+                // Bài tự luận chưa chấm điểm -> giữ nguyên để tránh xóa nhầm.
+                continue;
+            }
+
+            $percentage = round(($rawgrade / $quizsumgrades) * 100.0, 4);
+            if ($percentage > $newthreshold) {
+                $contentidstodelete = array_merge($contentidstodelete, $cids);
+                $summary['removed_count']++;
+            }
+        }
+
+        if (!empty($contentidstodelete)) {
+            list($delinsql, $delparams) = $DB->get_in_or_equal($contentidstodelete, SQL_PARAMS_NAMED, 'cid');
+            $DB->delete_records_select('local_mychatbot_quiz_doc_suggestion_references', "contentid {$delinsql}", $delparams);
+            $DB->delete_records_select('local_mychatbot_quiz_doc_suggestion_content', "id {$delinsql}", $delparams);
+        }
+
+        return $summary;
     }
 
     /**

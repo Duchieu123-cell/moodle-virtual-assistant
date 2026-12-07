@@ -7,3 +7,4 @@ tests/
 .agents/
 AGENTS.md
 files/
+elasticsearch-analysis-vietnamese-9.3.0/

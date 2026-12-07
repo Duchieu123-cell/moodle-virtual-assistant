@@ -1,5 +1,5 @@
 .git/
-.venv/
+.venv*/
 .vscode/
 __pycache__/
 *.pyc
@@ -12,6 +12,7 @@ __pycache__/
 *.md
 .env*
 .gitignore
+.python-version
 compose.yaml
 docker-compose*.yml
 files/
@@ -19,3 +20,5 @@ tests/
 .agents/
 AGENTS.md
 mychatbot/
+elasticsearch-analysis-vietnamese-9.3.0/
+requirements*.txt

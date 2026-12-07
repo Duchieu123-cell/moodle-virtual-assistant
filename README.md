@@ -143,8 +143,10 @@ Moodle_VirtualAssistant_BE/
 │       └── vision_processor/        # Phân tích hình ảnh/sơ đồ trên slide/giáo trình qua Groq Vision
 ├── mychatbot/                       # Bản sao tham chiếu plugin Moodle 4.5.x (local_mychatbot)
 ├── compose.yaml                     # Cấu hình Docker Compose (bind mount src/ + volumes cache model & SQLite)
-├── Dockerfile
-├── requirements.txt
+├── Dockerfile                       # Multi-stage python:3.12-slim-bookworm + uv (PyTorch CPU, không chứa dev deps)
+├── pyproject.toml                   # Khai báo direct dependencies, nhóm dev & PyTorch CPU index
+├── uv.lock                          # File khóa đa nền tảng (Windows/Linux + SHA256 hashes)
+├── .python-version                  # Phiên bản Python mục tiêu (3.12)
 └── README.md
 ```
 
@@ -171,21 +173,25 @@ TAVILY_API_KEY=your_tavily_api_key
 
 > Lưu ý: Không đưa API key thật vào lịch sử Git khi triển khai thực tế.
 
-### 3. Chạy trực tiếp bằng Python (Local)
+### 3. Chạy trực tiếp bằng Python (Local với `uv`)
 
-Luôn chạy lệnh từ **thư mục gốc của repository** để các đường dẫn tương đối của model (như `src/modules/intent_classifier/model_storage/intent_classifier.pkl`) được nạp chính xác:
+Dự án quản lý môi trường và thư viện theo chuẩn **`pyproject.toml` + `uv`** (xem thêm [docs.astral.sh/uv](https://docs.astral.sh/uv/)). Luôn chạy lệnh từ **thư mục gốc của repository** để các đường dẫn tương đối của model (như `src/modules/intent_classifier/model_storage/intent_classifier.pkl`) được nạp chính xác:
 
 ```bash
-python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-# Linux / macOS:
-# source .venv/bin/activate
+# Cài đặt đầy đủ dependencies (gồm cả nhóm dev: matplotlib, seaborn, deptry) vào .venv
+uv sync --frozen
+# (Hoặc chỉ cài production: uv sync --frozen --no-dev)
 
-pip install --upgrade pip
-pip install -r requirements.txt
+# Khởi chạy FastAPI server (tự dùng đúng Python trong .venv)
+uv run uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+```
 
-uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+Quản lý thư viện khi phát triển thêm tính năng:
+```bash
+uv add <package>              # Thêm thư viện production & tự cập nhật pyproject.toml + uv.lock
+uv add --dev <package>        # Thêm thư viện dev/test/eval
+uv remove <package>           # Gỡ thư viện cùng toàn bộ transitive dependencies thừa
+uv run deptry src             # Kiểm tra định kỳ thư viện thừa/thiếu trong src/
 ```
 
 Sau khi khởi động thành công, truy cập tài liệu OpenAPI tương tác tại: `http://127.0.0.1:8000/docs`.
@@ -205,7 +211,7 @@ Cấu hình trong `compose.yaml` đã gắn:
 - **Named volume `hf_cache:/root/.cache/huggingface`**: Giữ vĩnh viễn ~1.65 GB model HuggingFace giữa các lần restart/rebuild.
 - **Named volume `ingest_files:/code/files`**: Lưu bền vững hàng đợi SQLite (`ingest_jobs.db`) và file staging.
 
-Khi thay đổi `.env.docker`: chạy `docker compose up -d`. Khi thêm/sửa thư viện trong `requirements.txt` hoặc `Dockerfile`: chạy `docker compose up -d --build`.
+Khi thay đổi `.env.docker`: chạy `docker compose up -d`. Khi thêm/sửa thư viện trong `pyproject.toml` / `uv.lock` hoặc `Dockerfile`: chạy `docker compose up -d --build`.
 
 ### 5. Huấn luyện lại & Đánh giá Intent Classifier (tùy chọn)
 
@@ -213,11 +219,11 @@ Khi cập nhật dữ liệu trong `src/modules/intent_classifier/data/intent_da
 
 ```bash
 # Huấn luyện và ghi đè file intent_classifier.pkl (chạy từ thư mục gốc)
-python -c "from src.modules.intent_classifier.main import IntentClassifier; IntentClassifier().train()"
+uv run python -c "from src.modules.intent_classifier.main import IntentClassifier; IntentClassifier().train()"
 
-# Chạy báo cáo đánh giá Precision/Recall/F1 & Confusion Matrix
+# Chạy báo cáo đánh giá Precision/Recall/F1 & Confusion Matrix (cần nhóm dev từ `uv sync`)
 cd src/modules/intent_classifier
-python evaluate_model.py
+uv run python evaluate_model.py
 ```
 
 ---

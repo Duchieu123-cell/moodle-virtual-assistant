@@ -1,0 +1,87 @@
+[project]
+name = "moodle-virtual-assistant-be"
+version = "0.1.0"
+description = "FastAPI AI/ML backend for Moodle 4.5 local_mychatbot plugin"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+
+dependencies = [
+    # Web framework, ASGI runtime & validation
+    "fastapi>=0.143.3,<1.0.0",
+    "uvicorn>=0.54.0,<1.0.0",
+    "python-multipart>=0.0.32",
+    "pydantic>=2.14.1,<3.0.0",
+    "pydantic-settings>=2.16.0,<3.0.0",
+
+    # LLM & RAG orchestration
+    "langchain-core>=1.6.12,<2.0.0",
+    "langchain-groq>=1.1.3,<2.0.0",
+    "langchain-huggingface>=1.2.3,<2.0.0",
+    "langchain-pinecone>=0.2.13,<0.3.0",
+    "langchain-text-splitters>=1.1.3,<2.0.0",
+    "langchain-classic>=1.0.8,<2.0.0",
+
+    # Vector DB & Hybrid Search (khop Elasticsearch server 9.3.0 + vi_tokenizer)
+    "pinecone>=7.3.0,<8.0.0",
+    "elasticsearch[async]==9.3.0",
+
+    # Web fallback search & HTML parsing
+    "tavily-python>=0.8.5,<1.0.0",
+    "ddgs>=9.16.0,<10.0.0",
+    "httpx>=0.28.1,<1.0.0",
+    "lxml>=6.1.3,<7.0.0",
+
+    # PDF & Image processing
+    "pymupdf>=1.28.2,<2.0.0",
+    "pillow>=13.0.0,<14.0.0",
+
+    # ML / Embeddings / Reranker (ghim scikit-learn khop voi .pkl da train)
+    "sentence-transformers>=6.1.0,<7.0.0",
+    "torch>=2.14.1,<3.0.0",
+    "scikit-learn==1.8.0",
+    "joblib>=1.6.0,<2.0.0",
+    "numpy>=2.5.4,<3.0.0",
+    "pandas>=3.0.6,<4.0.0",
+]
+
+[dependency-groups]
+dev = [
+    # Danh gia model offline (src/modules/intent_classifier/evaluate_model.py)
+    "matplotlib>=3.11.2,<4.0.0",
+    "seaborn>=0.13.2,<1.0.0",
+    # Kiem tra dinh ky dependency thua/thieu/transitive
+    "deptry>=0.23.0",
+]
+
+[tool.uv]
+# Ung dung FastAPI chay truc tiep tu src/ (khong dong goi thanh wheel cai dat)
+package = false
+
+# Chi keo PyTorch ban CPU tren Linux (Docker) va Windows de tranh hang GB thu vien CUDA
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[tool.deptry]
+known_first_party = ["src"]
+extend_exclude = ["mychatbot", "tests", "files", "elasticsearch-analysis-vietnamese-9.3.0"]
+
+[tool.deptry.package_module_name_map]
+pillow = "PIL"
+pymupdf = "pymupdf"
+scikit-learn = "sklearn"
+tavily-python = "tavily"
+
+[tool.deptry.per_rule_ignores]
+# Runtime implicit deps (khong import truc tiep trong Python code)
+DEP002 = ["uvicorn", "python-multipart"]
+# starlette duoc import CORS trong src/main.py va luon di kem co dinh voi fastapi
+DEP003 = ["starlette"]
+# matplotlib/seaborn chi dung trong script danh gia offline evaluate_model.py
+DEP004 = ["matplotlib", "seaborn"]

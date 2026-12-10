@@ -3747,6 +3747,141 @@ html.cb-resizing-nwse * {
         font-size: 0.68rem;
         padding: 6px 2px;
     }
+
+    .arh-window-bar {
+        padding: 5px 8px;
+        font-size: 0.7rem;
+        gap: 4px 6px;
+    }
+}
+
+/* =========================================
+   Assignment Reminder Hub (.arh-*) — Synced with Quiz Study Hub (.qrh-*)
+   ========================================= */
+.qrh-tabs.arh-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.qrh-section-icon.is-assign-open {
+    background: #d1fae5;
+    color: #059669;
+}
+
+.qrh-section-icon.is-assign-upcoming {
+    background: #fef3c7;
+    color: #d97706;
+}
+
+.arh-overview-slot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.arh-overview-slot.is-hidden {
+    display: none;
+}
+
+.arh-overview-slot.is-entering {
+    animation: qrhFadeSlideIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.arh-assign-card.is-upcoming.is-planned {
+    background: linear-gradient(180deg, #f0f9ff 0%, #ffffff 55%);
+    border-color: #bae6fd;
+    border-left-color: #0284c7;
+}
+
+.arh-assign-card .qrh-quiz-cta,
+.arh-assign-card .arh-cta-secondary {
+    margin-left: auto;
+}
+
+.arh-open-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.69rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.arh-window-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    padding: 6px 9px;
+    border-radius: 9px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    font-size: 0.72rem;
+    color: #475569;
+    line-height: 1.35;
+}
+
+.arh-window-point {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.arh-window-point strong {
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.arh-window-point.is-open-time i {
+    color: #0284c7;
+    font-size: 0.72rem;
+    flex-shrink: 0;
+}
+
+.arh-window-point.is-due-time i {
+    color: #64748b;
+    font-size: 0.72rem;
+    flex-shrink: 0;
+}
+
+.arh-assign-card.is-urgent .arh-window-point.is-due-time i {
+    color: #dc2626;
+}
+
+.arh-assign-card.is-soon .arh-window-point.is-due-time i {
+    color: #ea580c;
+}
+
+.arh-window-arrow {
+    color: #94a3b8;
+    font-size: 0.65rem;
+    flex-shrink: 0;
+}
+
+.arh-cta-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-decoration: none !important;
+    color: #3730a3 !important;
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+    white-space: nowrap;
+}
+
+.arh-cta-secondary:hover {
+    background: #e0e7ff;
+    border-color: #a5b4fc;
+    color: #312e81 !important;
+    transform: translateY(-1px);
 }
 
 /* ==========================================================================
@@ -3765,7 +3900,10 @@ html.cb-resizing-nwse * {
 #chatbot-container.is-theme-switching .qrh-tabs-wrap,
 #chatbot-container.is-theme-switching .qrh-quiz-card,
 #chatbot-container.is-theme-switching .qrh-timeline-card,
-#chatbot-container.is-theme-switching .qrh-doc-card {
+#chatbot-container.is-theme-switching .qrh-doc-card,
+#chatbot-container.is-theme-switching .arh-window-bar,
+#chatbot-container.is-theme-switching .arh-cta-secondary,
+#chatbot-container.is-theme-switching .arh-open-chip {
     transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
@@ -4450,7 +4588,70 @@ html.cb-resizing-nwse * {
     color: #fecaca;
 }
 
-/* 6. Assignment Reminder */
+/* 6. Assignment Reminder & Assignment Reminder Hub (.arh-*) */
+#chatbot-container[data-theme="dark"] .qrh-section-icon.is-assign-open {
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+}
+
+#chatbot-container[data-theme="dark"] .qrh-section-icon.is-assign-upcoming {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fcd34d;
+}
+
+#chatbot-container[data-theme="dark"] .arh-assign-card.is-upcoming.is-planned {
+    background: linear-gradient(180deg, rgba(12, 74, 110, 0.3) 0%, #172033 60%);
+    border-color: rgba(56, 189, 248, 0.3);
+    border-left-color: #38bdf8;
+}
+
+#chatbot-container[data-theme="dark"] .arh-open-chip {
+    background: rgba(56, 189, 248, 0.2);
+    color: #7dd3fc;
+}
+
+#chatbot-container[data-theme="dark"] .arh-window-bar {
+    background: #0f172a;
+    border-color: rgba(148, 163, 184, 0.22);
+    color: #cbd5e1;
+}
+
+#chatbot-container[data-theme="dark"] .arh-window-point strong {
+    color: #f8fafc;
+}
+
+#chatbot-container[data-theme="dark"] .arh-window-point.is-open-time i {
+    color: #38bdf8;
+}
+
+#chatbot-container[data-theme="dark"] .arh-window-point.is-due-time i {
+    color: #94a3b8;
+}
+
+#chatbot-container[data-theme="dark"] .arh-assign-card.is-urgent .arh-window-point.is-due-time i {
+    color: #f87171;
+}
+
+#chatbot-container[data-theme="dark"] .arh-assign-card.is-soon .arh-window-point.is-due-time i {
+    color: #fb923c;
+}
+
+#chatbot-container[data-theme="dark"] .arh-window-arrow {
+    color: #64748b;
+}
+
+#chatbot-container[data-theme="dark"] .arh-cta-secondary {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: rgba(129, 140, 248, 0.42);
+    color: #c7d2fe !important;
+}
+
+#chatbot-container[data-theme="dark"] .arh-cta-secondary:hover {
+    background: rgba(99, 102, 241, 0.32);
+    border-color: rgba(165, 180, 252, 0.65);
+    color: #e0e7ff !important;
+}
+
 #chatbot-container[data-theme="dark"] .chat-separator.pill {
     background: rgba(59, 130, 246, 0.18);
     color: #93c5fd;
@@ -5746,6 +5947,7 @@ html.cb-resizing-nwse * {
     .sidebar-item.is-loading::after,
     .qrh-shell,
     .qrh-section.is-entering,
+    .arh-overview-slot.is-entering,
     .qrh-pulse-dot,
     .qrh-skeleton-line,
     .qrh-refresh-btn.is-spinning i,

@@ -768,14 +768,14 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Tính nhãn đếm ngược tương đối từ chuỗi hạn đóng "HH:MM dd/mm/yyyy"
-     * @param {string} deadlineStr
-     * @returns {string}
+     * Phân tích chuỗi ngày giờ định dạng Việt Nam "HH:MM dd/mm/yyyy" thành đối tượng Date
+     * @param {string} dateStr
+     * @returns {Date|null}
      */
-    function formatRelativeDeadline(deadlineStr) {
-        const match = String(deadlineStr || '').match(/^(\d{1,2}):(\d{2})\s+(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    function parseVnDateTime(dateStr) {
+        const match = String(dateStr || '').trim().match(/^(\d{1,2}):(\d{2})\s+(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
         if (!match) {
-            return '';
+            return null;
         }
         const target = new Date(
             parseInt(match[5], 10),
@@ -786,6 +786,19 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             0,
             0
         );
+        return isNaN(target.getTime()) ? null : target;
+    }
+
+    /**
+     * Tính nhãn đếm ngược tương đối từ chuỗi hạn đóng "HH:MM dd/mm/yyyy"
+     * @param {string} deadlineStr
+     * @returns {string}
+     */
+    function formatRelativeDeadline(deadlineStr) {
+        const target = parseVnDateTime(deadlineStr);
+        if (!target) {
+            return '';
+        }
         const diffMs = target.getTime() - Date.now();
         if (isNaN(diffMs)) {
             return '';
@@ -811,6 +824,40 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
+     * Tính nhãn thời gian tương đối cho mốc sắp mở nộp bài tập "HH:MM dd/mm/yyyy"
+     * @param {string} openDateStr
+     * @returns {string}
+     */
+    function formatRelativeOpenDate(openDateStr) {
+        const target = parseVnDateTime(openDateStr);
+        if (!target) {
+            return '';
+        }
+        const diffMs = target.getTime() - Date.now();
+        if (isNaN(diffMs)) {
+            return '';
+        }
+        const diffMin = Math.floor(diffMs / 60000);
+        if (diffMin <= 0) {
+            return 'Đã đến giờ mở';
+        }
+        if (diffMin < 60) {
+            return `Mở sau ${diffMin} phút`;
+        }
+        const diffHours = Math.floor(diffMin / 60);
+        const remMin = diffMin % 60;
+        if (diffHours < 24) {
+            return remMin > 0 ? `Mở sau ${diffHours}g ${remMin}p` : `Mở sau ${diffHours} giờ`;
+        }
+        const diffDays = Math.floor(diffHours / 24);
+        const remHours = diffHours % 24;
+        if (diffDays < 7 && remHours > 0) {
+            return `Mở sau ${diffDays} ngày ${remHours}g`;
+        }
+        return `Mở sau ${diffDays} ngày`;
+    }
+
+    /**
      * Phân tích chuỗi formatted_quizzes[].content thành thông tin có cấu trúc để hiển thị card
      * @param {string} rawContent
      * @returns {{quizName: string, courseName: string, deadlineText: string, relativeText: string}}
@@ -831,6 +878,52 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         return {
             quizName: cleaned.replace(/^[-•*]\s*/, ''),
             courseName: '',
+            deadlineText: '',
+            relativeText: ''
+        };
+    }
+
+    /**
+     * Phân tích chuỗi nhắc nhở Assignment thành thông tin có cấu trúc (hỗ trợ cả đã mở nộp & sắp mở nộp)
+     * @param {string} rawContent
+     * @returns {{assignmentName: string, courseName: string, openDateText: string, openRelativeText: string, deadlineText: string, relativeText: string}}
+     */
+    function parseAssignmentReminderContent(rawContent) {
+        const cleaned = String(rawContent || '').trim();
+        const upcomingPattern = /^[-•*]?\s*(.+?)\s+(?:của|thuộc)\s+khóa\s+(.+?)\s+sẽ\s+mở\s+nộp\s+vào\s+(\d{1,2}:\d{2}\s+\d{1,2}\/\d{1,2}\/\d{4})\s+và\s+(?:kết thúc vào|đóng lúc)\s+(\d{1,2}:\d{2}\s+\d{1,2}\/\d{1,2}\/\d{4})\.?\s*$/i;
+        const upcomingMatch = cleaned.match(upcomingPattern);
+        if (upcomingMatch) {
+            const openDateText = upcomingMatch[3].trim();
+            const deadlineText = upcomingMatch[4].trim();
+            return {
+                assignmentName: upcomingMatch[1].trim(),
+                courseName: upcomingMatch[2].trim(),
+                openDateText: openDateText,
+                openRelativeText: formatRelativeOpenDate(openDateText),
+                deadlineText: deadlineText,
+                relativeText: formatRelativeDeadline(deadlineText)
+            };
+        }
+
+        const openPattern = /^[-•*]?\s*(.+?)\s+(?:của|thuộc)\s+khóa\s+(.+?)\s+sẽ\s+(?:kết thúc vào|đóng lúc)\s+(\d{1,2}:\d{2}\s+\d{1,2}\/\d{1,2}\/\d{4})\.?\s*$/i;
+        const openMatch = cleaned.match(openPattern);
+        if (openMatch) {
+            const deadlineText = openMatch[3].trim();
+            return {
+                assignmentName: openMatch[1].trim(),
+                courseName: openMatch[2].trim(),
+                openDateText: '',
+                openRelativeText: '',
+                deadlineText: deadlineText,
+                relativeText: formatRelativeDeadline(deadlineText)
+            };
+        }
+
+        return {
+            assignmentName: cleaned.replace(/^[-•*]\s*/, ''),
+            courseName: '',
+            openDateText: '',
+            openRelativeText: '',
             deadlineText: '',
             relativeText: ''
         };
@@ -1140,7 +1233,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         <div class="qrh-hero-brand">
                             <span class="qrh-hero-icon"><i class="fa-solid fa-graduation-cap"></i></span>
                             <div class="qrh-hero-heading">
-                                <h6 class="qrh-hero-title">Trung tâm Nhắc nhở Quiz</h6>
+                                <h6 class="qrh-hero-title">Nhắc nhở Quiz</h6>
                                 <span class="qrh-hero-subtitle">
                                     <i class="fa-regular fa-clock"></i>
                                     <span class="qrh-updated-at">Đang đồng bộ dữ liệu...</span>
@@ -1676,106 +1769,533 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         updateQuizHubStats(hub);
     }
     /**
-     * Hiển thị nhắc nhở assignment
-     * @param {string} text - Nội dung
-     * @param {Array} allowed - Danh sách assignment đã định dạng (đã mở submission)
-     * @param {Array} not_allowed_yet - Danh sách assignment đã định dạng (chưa mở submission)
-     * @param {number} timestamp - (Tùy chọn) Timestamp (giây) để hiển thị
+     * Kiểm tra phiên Assignment Reminder Hub hiện tại còn đang hiển thị trong chatWindow hay không
+     * @param {jQuery} hub
+     * @param {number} token
+     * @returns {boolean}
      */
-    function showAssignmentReminder(text, allowed, not_allowed_yet, timestamp = null) {
-        const botMessageWrapper = $('<div>').addClass('bot-message-wrapper');
-        const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
-        const botMessageContent = $('<div>').addClass('bot-message');
+    function isAssignmentHubActive(hub, token) {
+        return Boolean(
+            token === quizHubSessionToken &&
+            hub &&
+            hub.length &&
+            chatWindow &&
+            chatWindow.length &&
+            hub.closest('#chat-window').length > 0
+        );
+    }
 
-        const lines = text.split('\n');
-        // loại bỏ các phần tử rỗng ''
-        const filteredLines = lines.filter(line => line.trim() !== '');
-        var finalHtml = '';
+    /**
+     * Chuyển đổi tab hiển thị trong Assignment Reminder Hub
+     * @param {jQuery} hub
+     * @param {string} tabKey - 'all' | 'open' | 'upcoming'
+     * @param {boolean} shouldScroll
+     * @param {boolean} focusUrgent
+     */
+    function switchAssignmentHubTab(hub, tabKey, shouldScroll = false, focusUrgent = false) {
+        if (!hub || !hub.length) {
+            return;
+        }
+        const state = hub.data('arhState');
+        if (state) {
+            state.activeTab = tabKey;
+        }
 
-        for (let i = 0; i < filteredLines.length; i++) {
-            let currentLine = filteredLines[i];
-            finalHtml += `<div class="reminder-normal-text">${currentLine}</div>`;
-            if (i === 0) {
-                if (allowed.length > 0 && not_allowed_yet.length > 0) {
-                    for (let j = 0; j < allowed.length; j++) {
-                        let assign = allowed[j];
-                        let link = `${M.cfg.wwwroot}/mod/assign/view.php?id=${assign.course_module_id}`;
-                        let processedLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">(&#9656;)</a>`;
-                        let assign_link = `<span class="reminder-item-link">${processedLink}</span>`;
-                        if (assign.severity_level == 1) {
-                            finalHtml += `<div class="reminder-item prio-red">${assign.content} ${assign_link}</div>`;
-                        }
-                        else if (assign.severity_level == 0) {
-                            finalHtml += `<div class="reminder-item prio-orange">${assign.content} ${assign_link}</div>`;
-                        }
-                        else {
-                            finalHtml += `<div class="reminder-item">${assign.content} ${assign_link}</div>`;
-                        }
-                    }
-                    i = 1;
-                    let nextLine = filteredLines[i];
-                    finalHtml += `<div class="reminder-normal-text">${nextLine}</div>`;
-                    for (let j = 0; j < not_allowed_yet.length; j++) {
-                        let assign = not_allowed_yet[j];
-                        let link = `${M.cfg.wwwroot}/mod/assign/view.php?id=${assign.course_module_id}`;
-                        let processedLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">(&#9656;)</a>`;
-                        let assign_link = `<span class="reminder-item-link">${processedLink}</span>`;
-                        if (assign.severity_level == 1) {
-                            finalHtml += `<div class="reminder-item prio-red">${assign.content} ${assign_link}</div>`;
-                        }
-                        else if (assign.severity_level == 0) {
-                            finalHtml += `<div class="reminder-item prio-orange">${assign.content} ${assign_link}</div>`;
-                        }
-                        else {
-                            finalHtml += `<div class="reminder-item">${assign.content} ${assign_link}</div>`;
-                        }
-                    }
+        hub.find('.qrh-tab').each(function() {
+            const $btn = $(this);
+            const isActive = $btn.data('tab') === tabKey;
+            $btn.toggleClass('is-active', isActive).attr('aria-selected', isActive ? 'true' : 'false');
+        });
+
+        const overviewSlot = hub.find('[data-slot="overview"]');
+        const replayEnter = function($el) {
+            $el.removeClass('is-hidden');
+            if (!prefersReducedMotion()) {
+                $el.removeClass('is-entering');
+                if ($el[0]) {
+                    void $el[0].offsetWidth;
                 }
-                else if (allowed.length > 0) {
-                    for (let j = 0; j < allowed.length; j++) {
-                        let assign = allowed[j];
-                        let link = `${M.cfg.wwwroot}/mod/assign/view.php?id=${assign.course_module_id}`;
-                        let processedLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">(&#9656;)</a>`;
-                        let assign_link = `<span class="reminder-item-link">${processedLink}</span>`;
-                        if (assign.severity_level == 1) {
-                            finalHtml += `<div class="reminder-item prio-red">${assign.content} ${assign_link}</div>`;
-                        }
-                        else if (assign.severity_level == 0) {
-                            finalHtml += `<div class="reminder-item prio-orange">${assign.content} ${assign_link}</div>`;
-                        }
-                        else {
-                            finalHtml += `<div class="reminder-item">${assign.content} ${assign_link}</div>`;
-                        }
-                    }
+                $el.addClass('is-entering');
+            }
+        };
+
+        if (state && state.hasError) {
+            overviewSlot.removeClass('is-hidden');
+            hub.find('.qrh-section').addClass('is-hidden').removeClass('is-entering');
+            return;
+        }
+
+        const showOverview = Boolean(
+            tabKey === 'all' &&
+            overviewSlot.children().length > 0
+        );
+        if (showOverview) {
+            replayEnter(overviewSlot);
+        } else {
+            overviewSlot.addClass('is-hidden').removeClass('is-entering');
+        }
+
+        hub.find('.qrh-section').each(function() {
+            const $sec = $(this);
+            const secKey = $sec.data('section');
+            let show = false;
+            if (!state || !state.loaded) {
+                show = (tabKey === 'all' || secKey === tabKey);
+            } else if (tabKey === 'all') {
+                if (state.totalCount === 0) {
+                    show = false;
+                } else if (secKey === 'open') {
+                    show = state.openCount > 0;
+                } else if (secKey === 'upcoming') {
+                    show = state.upcomingCount > 0;
                 }
-                else if (not_allowed_yet.length > 0) {
-                    for (let j = 0; j < not_allowed_yet.length; j++) {
-                        let assign = not_allowed_yet[j];
-                        let link = `${M.cfg.wwwroot}/mod/assign/view.php?id=${assign.course_module_id}`;
-                        let processedLink = `<a href="${link}" target="_blank" rel="noopener noreferrer">(&#9656;)</a>`;
-                        let assign_link = `<span class="reminder-item-link">${processedLink}</span>`;
-                        if (assign.severity_level == 1) {
-                            finalHtml += `<div class="reminder-item prio-red">${assign.content} ${assign_link}</div>`;
-                        }
-                        else if (assign.severity_level == 0) {
-                            finalHtml += `<div class="reminder-item prio-orange">${assign.content} ${assign_link}</div>`;
-                        }
-                        else {
-                            finalHtml += `<div class="reminder-item">${assign.content} ${assign_link}</div>`;
-                        }
-                    }
-                }
+            } else {
+                show = (secKey === tabKey);
+            }
+
+            if (show) {
+                replayEnter($sec);
+            } else {
+                $sec.addClass('is-hidden').removeClass('is-entering');
+            }
+        });
+
+        if (focusUrgent && state && state.urgentCount > 0 && chatWindow && chatWindow.length) {
+            const firstUrgent = hub.find('.qrh-section:not(.is-hidden) .qrh-quiz-card.is-urgent').first();
+            if (firstUrgent.length) {
+                const winTop = chatWindow.offset() ? chatWindow.offset().top : 0;
+                const cardTop = firstUrgent.offset() ? firstUrgent.offset().top : 0;
+                const targetScroll = Math.max(0, chatWindow.scrollTop() + (cardTop - winTop) - 72);
+                chatWindow.animate({ scrollTop: targetScroll }, 200);
+                return;
             }
         }
 
-        botMessageContent.html(finalHtml);
+        if (shouldScroll && chatWindow && chatWindow.length && chatWindow.scrollTop() > 120) {
+            chatWindow.animate({ scrollTop: 0 }, 180);
+        }
+    }
 
-        const formattedTime = formatTimestamp(timestamp || getCurrentTime());
-        const botTimestamp = $('<div>').addClass('timestamp').text(formattedTime);
+    /**
+     * Đồng bộ số liệu KPI trên Hero Banner và bộ đếm trên thanh tab của Assignment Reminder Hub
+     * @param {jQuery} hub
+     */
+    function updateAssignmentHubStats(hub) {
+        if (!hub || !hub.length) {
+            return;
+        }
+        const state = hub.data('arhState');
+        if (!state) {
+            return;
+        }
 
-        botMessageContent.append(botTimestamp);
-        botMessageWrapper.append(botAvatarIcon).append(botMessageContent);
-        appendMessage(botMessageWrapper, true);
+        // 1. KPI Khẩn cấp / Tiến độ chung
+        const priorityChip = hub.find('.qrh-kpi-chip[data-jump-tab="all"]');
+        const priorityVal = priorityChip.find('.qrh-kpi-value-row');
+        const priorityLabel = priorityChip.find('.qrh-kpi-label');
+        priorityChip.removeClass('has-alert is-complete');
+        if (!state.loaded) {
+            priorityVal.text('—');
+            priorityLabel.text('Đang kiểm tra');
+        } else if (state.hasError) {
+            priorityVal.html('<i class="fa-solid fa-triangle-exclamation"></i><span>!</span>');
+            priorityLabel.text('Lỗi đồng bộ');
+        } else if (state.urgentCount > 0) {
+            priorityChip.addClass('has-alert');
+            priorityVal.html(`<span class="qrh-pulse-dot"></span><span>${state.urgentCount}</span>`);
+            priorityLabel.text('Khẩn cấp');
+        } else if (state.totalCount > 0) {
+            priorityVal.html(`<i class="fa-solid fa-bell"></i><span>${state.totalCount}</span>`);
+            priorityLabel.text('Cần theo dõi');
+        } else {
+            priorityChip.addClass('is-complete');
+            priorityVal.html('<i class="fa-solid fa-circle-check"></i><span>0</span>');
+            priorityLabel.text('Đúng tiến độ');
+        }
+
+        // 2. KPI Đã mở nộp
+        const openChip = hub.find('.qrh-kpi-chip[data-jump-tab="open"]');
+        const openVal = openChip.find('.qrh-kpi-value-row');
+        openChip.removeClass('is-complete');
+        if (!state.loaded) {
+            openVal.text('—');
+        } else if (state.hasError) {
+            openVal.text('—');
+        } else {
+            openVal.html(`<i class="fa-solid fa-file-arrow-up"></i><span>${state.openCount}</span>`);
+        }
+
+        // 3. KPI Sắp mở nộp
+        const upcomingChip = hub.find('.qrh-kpi-chip[data-jump-tab="upcoming"]');
+        const upcomingVal = upcomingChip.find('.qrh-kpi-value-row');
+        upcomingChip.removeClass('is-complete');
+        if (!state.loaded) {
+            upcomingVal.text('—');
+        } else if (state.hasError) {
+            upcomingVal.text('—');
+        } else {
+            upcomingVal.html(`<i class="fa-solid fa-hourglass-start"></i><span>${state.upcomingCount}</span>`);
+        }
+
+        // 4. Bộ đếm trên thanh tab
+        const showCounts = state.loaded && !state.hasError;
+        hub.find('.qrh-tab-count[data-count-for="all"]').text(showCounts ? state.totalCount : (state.hasError ? '!' : '…'));
+        hub.find('.qrh-tab-count[data-count-for="open"]').text(showCounts ? state.openCount : (state.hasError ? '!' : '…'));
+        hub.find('.qrh-tab-count[data-count-for="upcoming"]').text(showCounts ? state.upcomingCount : (state.hasError ? '!' : '…'));
+
+        // 5. Mở khóa nút Làm mới khi tải xong
+        if (state.loaded) {
+            hub.find('.qrh-refresh-btn').prop('disabled', false).removeClass('is-spinning');
+        }
+    }
+
+    /**
+     * Dựng thẻ bài tập đồng bộ giao diện với Priority Quiz Action Cards
+     * @param {Object} assign - {content, course_module_id, severity_level}
+     * @param {boolean} isUpcoming - true nếu là bài tập sắp mở nộp
+     * @returns {jQuery}
+     */
+    function buildAssignmentCard(assign, isUpcoming) {
+        const level = Number(assign && assign.severity_level);
+        let tierClass = 'is-planned';
+        let badgeHtml = '<span class="qrh-urgency-badge is-planned"><i class="fa-regular fa-flag"></i> Kế hoạch</span>';
+        if (level === 1) {
+            tierClass = 'is-urgent';
+            badgeHtml = '<span class="qrh-urgency-badge is-urgent"><span class="qrh-pulse-dot"></span> Khẩn cấp</span>';
+        } else if (level === 0) {
+            tierClass = 'is-soon';
+            badgeHtml = '<span class="qrh-urgency-badge is-soon"><i class="fa-solid fa-bolt"></i> Sắp đến hạn</span>';
+        }
+
+        const parsed = parseAssignmentReminderContent(assign ? assign.content : '');
+        const topChips = [badgeHtml];
+        if (isUpcoming) {
+            const openChipText = parsed.openRelativeText || 'Chưa mở nộp';
+            topChips.push(
+                `<span class="arh-open-chip"><i class="fa-solid fa-lock-open"></i> ${escapeHtml(openChipText)}</span>`
+            );
+            if (parsed.relativeText) {
+                topChips.push(
+                    `<span class="qrh-countdown-chip"><i class="fa-regular fa-hourglass-half"></i> ${escapeHtml(parsed.relativeText)}</span>`
+                );
+            }
+        } else if (parsed.relativeText) {
+            topChips.push(
+                `<span class="qrh-countdown-chip"><i class="fa-regular fa-hourglass-half"></i> ${escapeHtml(parsed.relativeText)}</span>`
+            );
+        }
+
+        let windowBarHtml = '';
+        if (isUpcoming && (parsed.openDateText || parsed.deadlineText)) {
+            const points = [];
+            if (parsed.openDateText) {
+                points.push(`
+                    <span class="arh-window-point is-open-time">
+                        <i class="fa-regular fa-calendar-plus"></i>
+                        <span>Mở nộp: <strong>${escapeHtml(parsed.openDateText)}</strong></span>
+                    </span>
+                `);
+            }
+            if (parsed.openDateText && parsed.deadlineText) {
+                points.push('<span class="arh-window-arrow" aria-hidden="true"><i class="fa-solid fa-arrow-right"></i></span>');
+            }
+            if (parsed.deadlineText) {
+                points.push(`
+                    <span class="arh-window-point is-due-time">
+                        <i class="fa-regular fa-clock"></i>
+                        <span>Hạn: <strong>${escapeHtml(parsed.deadlineText)}</strong></span>
+                    </span>
+                `);
+            }
+            windowBarHtml = `<div class="arh-window-bar">${points.join('')}</div>`;
+        }
+
+        const metaParts = [];
+        if (parsed.courseName) {
+            metaParts.push(`<span class="qrh-meta-pill"><i class="fa-solid fa-book-bookmark"></i> ${escapeHtml(parsed.courseName)}</span>`);
+        }
+        if (!isUpcoming && parsed.deadlineText) {
+            metaParts.push(`<span class="qrh-meta-pill"><i class="fa-regular fa-clock"></i> Hạn: ${escapeHtml(parsed.deadlineText)}</span>`);
+        }
+
+        const cmid = Number(assign && assign.course_module_id);
+        let ctaHtml = '';
+        if (cmid > 0) {
+            const assignUrl = `${M.cfg.wwwroot}/mod/assign/view.php?id=${cmid}`;
+            if (isUpcoming) {
+                ctaHtml = `<a class="arh-cta-secondary" href="${assignUrl}" target="_blank" rel="noopener noreferrer">Xem chi tiết <i class="fa-solid fa-arrow-up-right-from-square"></i></a>`;
+            } else {
+                ctaHtml = `<a class="qrh-quiz-cta" href="${assignUrl}" target="_blank" rel="noopener noreferrer">Nộp bài <i class="fa-solid fa-arrow-up-right-from-square"></i></a>`;
+            }
+        }
+
+        return $(`
+            <article class="qrh-quiz-card arh-assign-card ${tierClass}${isUpcoming ? ' is-upcoming' : ''}">
+                <div class="qrh-quiz-top">
+                    <div class="qrh-badge-group">
+                        ${topChips.join('')}
+                    </div>
+                </div>
+                <div class="qrh-quiz-name">${escapeHtml(parsed.assignmentName)}</div>
+                ${windowBarHtml}
+                <div class="qrh-quiz-footer">
+                    <div class="qrh-quiz-meta">${metaParts.join('')}</div>
+                    ${ctaHtml}
+                </div>
+            </article>
+        `);
+    }
+
+    /**
+     * Dựng khung Assignment Reminder Hub hoàn chỉnh đồng bộ với Quiz Study Hub (Tab mặc định: 'all')
+     * @param {number} sessionToken
+     * @returns {jQuery}
+     */
+    function buildAssignmentHubShell(sessionToken) {
+        const hub = $(`
+            <div id="assignment-reminder-hub" class="qrh-shell arh-shell" data-hub-token="${sessionToken}">
+                <div class="qrh-hero">
+                    <div class="qrh-hero-top">
+                        <div class="qrh-hero-brand">
+                            <span class="qrh-hero-icon"><i class="fa-solid fa-file-circle-check"></i></span>
+                            <div class="qrh-hero-heading">
+                                <h6 class="qrh-hero-title">Nhắc nhở Assignment</h6>
+                                <span class="qrh-hero-subtitle">
+                                    <i class="fa-regular fa-clock"></i>
+                                    <span class="qrh-updated-at">Đang đồng bộ dữ liệu...</span>
+                                </span>
+                            </div>
+                        </div>
+                        <button type="button" class="qrh-refresh-btn is-spinning" disabled title="Làm mới nhắc nhở Assignment">
+                            <i class="fa-solid fa-rotate-right"></i>
+                            <span>Làm mới</span>
+                        </button>
+                    </div>
+                    <div class="qrh-kpi-grid">
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="all" title="Xem tổng quan nhắc nhở">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Đang kiểm tra</span>
+                        </button>
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="open" title="Xem bài tập đã mở nộp">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Đã mở nộp</span>
+                        </button>
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="upcoming" title="Xem bài tập sắp mở nộp">
+                            <span class="qrh-kpi-value-row">—</span>
+                            <span class="qrh-kpi-label">Sắp mở nộp</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="qrh-tabs-wrap">
+                    <div class="qrh-tabs arh-tabs" role="tablist" aria-label="Phân mục Nhắc nhở Assignment">
+                        <button type="button" class="qrh-tab is-active" role="tab" aria-selected="true" data-tab="all">
+                            <span class="qrh-tab-label">Tất cả</span>
+                            <span class="qrh-tab-count" data-count-for="all">…</span>
+                        </button>
+                        <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="open">
+                            <span class="qrh-tab-label">Đã mở nộp</span>
+                            <span class="qrh-tab-count" data-count-for="open">…</span>
+                        </button>
+                        <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="upcoming">
+                            <span class="qrh-tab-label">Sắp mở nộp</span>
+                            <span class="qrh-tab-count" data-count-for="upcoming">…</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="arh-overview-slot is-hidden" data-slot="overview"></div>
+
+                <section class="qrh-section" data-section="open">
+                    <div class="qrh-section-head">
+                        <div class="qrh-section-title-group">
+                            <span class="qrh-section-icon is-assign-open"><i class="fa-solid fa-file-arrow-up"></i></span>
+                            <h6 class="qrh-section-title">Đã mở nộp</h6>
+                        </div>
+                        <span class="qrh-section-meta" data-meta-for="open">Đang tải...</span>
+                    </div>
+                    <div class="qrh-section-body" data-body-for="open">
+                        ${createHubSkeleton(2)}
+                    </div>
+                </section>
+
+                <section class="qrh-section" data-section="upcoming">
+                    <div class="qrh-section-head">
+                        <div class="qrh-section-title-group">
+                            <span class="qrh-section-icon is-assign-upcoming"><i class="fa-solid fa-calendar-day"></i></span>
+                            <h6 class="qrh-section-title">Sắp mở nộp</h6>
+                        </div>
+                        <span class="qrh-section-meta" data-meta-for="upcoming">Đang tải...</span>
+                    </div>
+                    <div class="qrh-section-body" data-body-for="upcoming">
+                        ${createHubSkeleton(1)}
+                    </div>
+                </section>
+            </div>
+        `);
+
+        hub.data('arhState', {
+            activeTab: 'all',
+            urgentCount: 0,
+            openCount: 0,
+            upcomingCount: 0,
+            totalCount: 0,
+            loaded: false,
+            hasError: false
+        });
+
+        hub.find('.qrh-tab').on('click', function() {
+            switchAssignmentHubTab(hub, $(this).data('tab'), true, false);
+        });
+
+        hub.find('.qrh-kpi-chip').on('click', function() {
+            const targetTab = $(this).data('jump-tab');
+            if (targetTab) {
+                switchAssignmentHubTab(hub, targetTab, true, targetTab === 'all');
+            }
+        });
+
+        hub.find('.qrh-refresh-btn').on('click', function() {
+            handleAssignmentReminderClick();
+        });
+
+        return hub;
+    }
+
+    /**
+     * Render toàn bộ dữ liệu Assignment Reminder vào Assignment Reminder Hub
+     * @param {jQuery} hub
+     * @param {Object} reminder
+     */
+    function renderAssignmentHubContent(hub, reminder) {
+        const state = hub.data('arhState');
+        const overviewSlot = hub.find('[data-slot="overview"]');
+        const openBody = hub.find('[data-body-for="open"]');
+        const openMeta = hub.find('[data-meta-for="open"]');
+        const upcomingBody = hub.find('[data-body-for="upcoming"]');
+        const upcomingMeta = hub.find('[data-meta-for="upcoming"]');
+
+        overviewSlot.empty();
+        openBody.empty();
+        upcomingBody.empty();
+
+        const allowed = (reminder && Array.isArray(reminder.allowed_submission_assignments))
+            ? reminder.allowed_submission_assignments
+            : [];
+        const notAllowed = (reminder && Array.isArray(reminder.not_allowed_submission_assignments))
+            ? reminder.not_allowed_submission_assignments
+            : [];
+        const responseText = (reminder && reminder.response) ? String(reminder.response).trim() : '';
+        const updatedAt = (reminder && reminder.timecreated) ? reminder.timecreated : getCurrentTime();
+
+        hub.find('.qrh-updated-at').text(`Cập nhật lúc ${formatShortVnDateTime(updatedAt)}`);
+
+        let urgentCount = 0;
+        allowed.forEach(function(item) {
+            if (Number(item && item.severity_level) === 1) {
+                urgentCount++;
+            }
+        });
+        notAllowed.forEach(function(item) {
+            if (Number(item && item.severity_level) === 1) {
+                urgentCount++;
+            }
+        });
+
+        const totalCount = allowed.length + notAllowed.length;
+        state.urgentCount = urgentCount;
+        state.openCount = allowed.length;
+        state.upcomingCount = notAllowed.length;
+        state.totalCount = totalCount;
+        state.loaded = true;
+        state.hasError = false;
+
+        // 1. Khu vực tổng quan (AI Coach Note hoặc Trạng thái trống tổng thể)
+        if (totalCount === 0) {
+            const msg = responseText || 'Bạn không có bài tập nào cần nhắc nhở.';
+            const isNotEnrolled = msg.toLowerCase().indexOf('không tham gia') !== -1;
+            if (isNotEnrolled) {
+                overviewSlot.append(`
+                    <div class="qrh-empty-card">
+                        <span class="qrh-empty-icon"><i class="fa-solid fa-graduation-cap"></i></span>
+                        <p class="qrh-empty-title">Chưa có khóa học đang theo học</p>
+                        <p class="qrh-empty-text">${escapeHtml(msg)}</p>
+                    </div>
+                `);
+            } else {
+                overviewSlot.append(`
+                    <div class="qrh-empty-card is-positive">
+                        <span class="qrh-empty-icon"><i class="fa-solid fa-circle-check"></i></span>
+                        <p class="qrh-empty-title">Tuyệt vời! Bạn đang theo kịp tiến độ</p>
+                        <p class="qrh-empty-text">${escapeHtml(msg)}</p>
+                    </div>
+                `);
+            }
+        } else {
+            const coachLines = responseText
+                .split('\n')
+                .map(function(line) { return line.trim(); })
+                .filter(function(line) { return line !== ''; });
+
+            if (coachLines.length > 0) {
+                const coachHtml = coachLines.map(function(line) {
+                    return `<p>${escapeHtml(line)}</p>`;
+                }).join('');
+                overviewSlot.append(`
+                    <div class="qrh-coach-note">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <div class="qrh-coach-lines">${coachHtml}</div>
+                    </div>
+                `);
+            }
+        }
+
+        // 2. Khu vực Bài tập đã mở nộp
+        if (allowed.length === 0) {
+            openMeta.text('Chưa có');
+            openBody.append(`
+                <div class="qrh-empty-card${totalCount === 0 ? ' is-positive' : ''}">
+                    <span class="qrh-empty-icon"><i class="fa-regular fa-folder-open"></i></span>
+                    <p class="qrh-empty-title">Chưa có assignment nào đang mở nộp</p>
+                    <p class="qrh-empty-text">Các assignment đã tới thời gian nộp bài sẽ hiển thị tại đây.</p>
+                </div>
+            `);
+        } else {
+            openMeta.text(`${allowed.length} bài đang mở`);
+            const openList = $('<div>').addClass('qrh-quiz-list');
+            if (allowed.length === 1) {
+                openList.addClass('is-single');
+            }
+            allowed.forEach(function(assign) {
+                openList.append(buildAssignmentCard(assign, false));
+            });
+            openBody.append(openList);
+        }
+
+        // 3. Khu vực Bài tập sắp mở nộp
+        if (notAllowed.length === 0) {
+            upcomingMeta.text('Chưa có');
+            upcomingBody.append(`
+                <div class="qrh-empty-card">
+                    <span class="qrh-empty-icon"><i class="fa-regular fa-calendar"></i></span>
+                    <p class="qrh-empty-title">Không có assignment nào sắp mở nộp</p>
+                    <p class="qrh-empty-text">Các assignment chưa mở khung nộp nhưng sắp đến hạn sẽ được hiển thị tại đây.</p>
+                </div>
+            `);
+        } else {
+            upcomingMeta.text(`${notAllowed.length} bài sắp mở`);
+            const upcomingList = $('<div>').addClass('qrh-quiz-list');
+            if (notAllowed.length === 1) {
+                upcomingList.addClass('is-single');
+            }
+            notAllowed.forEach(function(assign) {
+                upcomingList.append(buildAssignmentCard(assign, true));
+            });
+            upcomingBody.append(upcomingList);
+        }
+
+        updateAssignmentHubStats(hub);
+        switchAssignmentHubTab(hub, state.activeTab, false, false);
     }
     /**
      * check status Chatbot
@@ -2178,15 +2698,17 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }]);
     }
     /**
-     * Xử lý click nút Nhắc nhở assignment
+     * Xử lý click nút Nhắc nhở assignment — mở Assignment Reminder Hub đồng bộ với Quiz Study Hub
      */
     function handleAssignmentReminderClick() {
         cancelPendingConversationSwitch();
+        const sessionToken = ++quizHubSessionToken;
+
         // Dọn dẹp chat window
         chatWindow.empty();
         // Ẩn badge thông báo nếu đang hiện
-        let assignment_badge_num = parseInt($('#assignment-badge').text());
-        let general_badge_num = parseInt($('#general-badge').text());
+        let assignment_badge_num = parseInt($('#assignment-badge').text(), 10);
+        let general_badge_num = parseInt($('#general-badge').text(), 10);
         if (!isNaN(assignment_badge_num) && !isNaN(general_badge_num)) {
             let new_general_badge_num = general_badge_num - assignment_badge_num;
             if (new_general_badge_num <= 0) {
@@ -2196,66 +2718,49 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             }
         }
         $('#assignment-badge').text('').addClass('d-none');
-         // Đặt về trạng thái "không hội thoại"
+
+        // Đặt về trạng thái "không hội thoại"
         currentConversationId = 0;
         sidebarContent.find('.sidebar-item').removeClass('active');
         chatbotContainer.removeClass('no-before no-after');
-        const loadingEffect = $('<div>').addClass('pulse-container bot-loading');
-        loadingEffect.html(`
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring"></div>
-            <div class="core-circle">
-                <i class="fa fa-robot"></i>
-            </div>    
-        `);
-        appendMessage(loadingEffect, true);
 
-        // Gọi API
+        // Dựng ngay khung Assignment Reminder Hub kèm Skeleton Shimmer (tránh giật bố cục)
+        const hub = buildAssignmentHubShell(sessionToken);
+        chatWindow.append(hub);
+        chatWindow.scrollTop(0);
+
+        // Gọi API lấy nhắc nhở Assignment (tôn trọng cooldown 60s ở Moodle PHP)
         ajax.call([{
             methodname: 'local_mychatbot_get_assignment_reminder_history',
             args: {},
             done: function(reminder) {
-                loadingEffect.remove();
-                chatbotContainer.addClass('no-before no-after');
-
-                if (reminder && reminder.response && reminder.response.trim() !== '') {
-                    if (
-                        reminder.allowed_submission_assignments.length > 0 ||
-                        reminder.not_allowed_submission_assignments.length > 0
-                    ) {
-                        chatWindow.append(
-                            $('<div>').addClass('chat-separator pill').text('NHẮC NHỞ MỚI NHẤT')
-                        );
-                        showAssignmentReminder(
-                            reminder.response,
-                            reminder.allowed_submission_assignments,
-                            reminder.not_allowed_submission_assignments,
-                            reminder.timecreated
-                        );
-                    }
-                    else {
-                        // reminder.response là thông báo cần hiển thị
-                        let declineMsgContainer = $('<div>')
-                            .addClass('d-flex flex-column mt-5');
-                        let icon = $('<i>')
-                            .addClass('fa-solid fa-heart-crack align-self-center')
-                            .css('font-size', '3rem');
-                        let declineMsg = $('<p>')
-                            .addClass('decline-message')
-                            .text(reminder.response);
-
-                        declineMsgContainer.append(icon).append(declineMsg);
-                        chatWindow.append(declineMsgContainer);
-                    }
+                if (!isAssignmentHubActive(hub, sessionToken)) {
+                    return;
                 }
+                renderAssignmentHubContent(hub, reminder);
+                chatbotContainer.addClass('no-before no-after');
             },
             fail: function(ex) {
-                chatWindow.empty();
-                loadingEffect.remove();
+                if (!isAssignmentHubActive(hub, sessionToken)) {
+                    return;
+                }
+                const state = hub.data('arhState');
+                state.loaded = true;
+                state.hasError = true;
+
+                hub.find('.qrh-updated-at').text('Không thể đồng bộ');
+                hub.find('[data-meta-for="open"]').text('Lỗi tải');
+                hub.find('[data-meta-for="upcoming"]').text('Lỗi tải');
+                hub.find('[data-slot="overview"]').removeClass('is-hidden').html(`
+                    <div class="qrh-error-banner">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Lỗi khi lấy nhắc nhở assignment: ${escapeHtml(ex.message || 'Không thể kết nối máy chủ')}</span>
+                    </div>
+                `);
+                updateAssignmentHubStats(hub);
+                switchAssignmentHubTab(hub, state.activeTab, false, false);
                 chatbotContainer.addClass('no-before no-after');
                 notification.exception(ex);
-                showSystemMessage(`Lỗi khi lấy nhắc nhở assignment: (${ex.message})`, "status-error");
             }
         }]);
     }

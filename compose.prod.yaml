@@ -1,0 +1,166 @@
+services:
+  mariadb:
+    image: mariadb:10.11
+    container_name: moodle-mariadb
+    restart: unless-stopped
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+      - "--innodb-buffer-pool-size=256M"
+      - "--max-allowed-packet=64M"
+    environment:
+      MYSQL_DATABASE: "${MOODLE_DB_NAME:-moodle}"
+      MYSQL_USER: "${MOODLE_DB_USER:-moodleuser}"
+      MYSQL_PASSWORD: "${MOODLE_DB_PASS:?MOODLE_DB_PASS is required}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - assistant_net
+
+  elasticsearch:
+    build:
+      context: ./elasticsearch-analysis-vietnamese-9.3.0
+      dockerfile: Dockerfile
+      args:
+        ES_VERSION: "9.3.0"
+    image: elasticsearch-vietnamese:9.3.0
+    container_name: moodle-es-vi
+    restart: unless-stopped
+    environment:
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      discovery.type: "single-node"
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    networks:
+      - assistant_net
+
+  fastapi-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: moodle-fastapi-app:prod
+    container_name: moodle-fastapi-app
+    restart: unless-stopped
+    env_file:
+      - "${ENV_FILE:-.env.prod}"
+    environment:
+      ES_URL: "http://elasticsearch:9200"
+      VECTOR_INDEX_NAME: "${VECTOR_INDEX_NAME:-moodle-files-prod}"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - ingest_files:/code/files
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/status', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+    networks:
+      - assistant_net
+
+  moodle:
+    build:
+      context: .
+      dockerfile: deploy/moodle/Dockerfile
+    image: moodle-lms-405:prod
+    container_name: moodle-lms
+    restart: unless-stopped
+    environment:
+      MOODLE_DB_HOST: "mariadb"
+      MOODLE_DB_PORT: "3306"
+      MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"
+      MOODLE_DB_USER: "${MOODLE_DB_USER:-moodleuser}"
+      MOODLE_DB_PASS: "${MOODLE_DB_PASS:?MOODLE_DB_PASS is required}"
+      MOODLE_WWWROOT: "${MOODLE_WWWROOT:-https://moodlechatbot.me}"
+      MOODLE_LANG: "${MOODLE_LANG:-en}"
+      MOODLE_SITE_FULLNAME: "${MOODLE_SITE_FULLNAME:-Moodle Virtual Assistant}"
+      MOODLE_SITE_SHORTNAME: "${MOODLE_SITE_SHORTNAME:-MoodleAI}"
+      MOODLE_ADMIN_USER: "${MOODLE_ADMIN_USER:-admin}"
+      MOODLE_ADMIN_PASS: "${MOODLE_ADMIN_PASS:?MOODLE_ADMIN_PASS is required}"
+      MOODLE_ADMIN_EMAIL: "${MOODLE_ADMIN_EMAIL:-admin@moodlechatbot.me}"
+      FASTAPI_INTERNAL_URL: "http://fastapi-app:8000"
+    volumes:
+      - moodle_data:/var/www/moodledata
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H 'X-Forwarded-Proto: https' -H 'Host: ${APP_DOMAIN:-moodlechatbot.me}' http://127.0.0.1/login/index.php > /dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+    networks:
+      - assistant_net
+
+  moodle-cron:
+    image: moodle-lms-405:prod
+    container_name: moodle-cron
+    restart: unless-stopped
+    command: ["cron"]
+    environment:
+      MOODLE_DB_HOST: "mariadb"
+      MOODLE_DB_PORT: "3306"
+      MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"
+      MOODLE_DB_USER: "${MOODLE_DB_USER:-moodleuser}"
+      MOODLE_DB_PASS: "${MOODLE_DB_PASS:?MOODLE_DB_PASS is required}"
+      MOODLE_WWWROOT: "${MOODLE_WWWROOT:-https://moodlechatbot.me}"
+    volumes:
+      - moodle_data:/var/www/moodledata
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      moodle:
+        condition: service_started
+    networks:
+      - assistant_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: moodle-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:-moodlechatbot.me}"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      moodle:
+        condition: service_started
+    networks:
+      - assistant_net
+
+volumes:
+  mariadb_data:
+  moodle_data:
+  es_data:
+  hf_cache:
+  ingest_files:
+  caddy_data:
+  caddy_config:
+
+networks:
+  assistant_net:
+    driver: bridge

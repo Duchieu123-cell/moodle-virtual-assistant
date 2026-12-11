@@ -1250,7 +1250,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             <span class="qrh-kpi-value-row">—</span>
                             <span class="qrh-kpi-label">Đang kiểm tra</span>
                         </button>
-                        <button type="button" class="qrh-kpi-chip" data-jump-tab="schedule" title="Xem mục Lịch học đề xuất">
+                        <button type="button" class="qrh-kpi-chip" data-jump-tab="schedule" title="Xem mục Lịch làm đề xuất">
                             <span class="qrh-kpi-value-row">—</span>
                             <span class="qrh-kpi-label">Lịch đã lưu</span>
                         </button>
@@ -1271,7 +1271,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             <span class="qrh-tab-count" data-count-for="reminders">…</span>
                         </button>
                         <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="schedule">
-                            <span class="qrh-tab-label">Lịch học</span>
+                            <span class="qrh-tab-label">Lịch làm</span>
                             <span class="qrh-tab-count" data-count-for="schedule">…</span>
                         </button>
                         <button type="button" class="qrh-tab" role="tab" aria-selected="false" data-tab="docs">
@@ -1299,7 +1299,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     <div class="qrh-section-head">
                         <div class="qrh-section-title-group">
                             <span class="qrh-section-icon is-schedule"><i class="fa-solid fa-calendar-days"></i></span>
-                            <h6 class="qrh-section-title">Lộ trình học đề xuất</h6>
+                            <h6 class="qrh-section-title">Thời gian đề xuất</h6>
                         </div>
                         <span class="qrh-section-meta" data-meta-for="schedule">Đang tải...</span>
                     </div>
@@ -1476,7 +1476,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Cập nhật đồng bộ trạng thái node timeline, status pill và nút thao tác lịch học
+     * Cập nhật đồng bộ trạng thái node timeline, status pill và nút thao tác lịch làm
      * @param {jQuery} itemEl
      * @param {jQuery} btnEl
      * @param {jQuery} statusPillEl
@@ -1550,7 +1550,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 <div class="qrh-empty-card">
                     <span class="qrh-empty-icon"><i class="fa-regular fa-calendar-check"></i></span>
                     <p class="qrh-empty-title">Chưa có khung giờ cần sắp xếp</p>
-                    <p class="qrh-empty-text">Khi có bài Quiz còn nhiều thời gian, trợ lý AI sẽ tự động đề xuất khung giờ học phù hợp tại đây.</p>
+                    <p class="qrh-empty-text">Khi có bài Quiz còn nhiều thời gian, trợ lý AI sẽ tự động đề xuất khung giờ làm phù hợp tại đây.</p>
                 </div>
             `);
             updateQuizHubStats(hub);
@@ -2663,7 +2663,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     reminder.formatted_quizzes.length > 0
                 );
 
-                // Bước 2: Tải song song Lộ trình học và Tài liệu ôn tập
+                // Bước 2: Tải song song Đề xuất Thời gian làm và Tài liệu ôn tập
                 if (hasOpenQuizzes) {
                     fetchQuizSuggestionsForHub(hub, sessionToken);
                 } else {
@@ -3354,7 +3354,6 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         </button>
                     </div>
                 </div>
-
                 <div class="qds-toolbar">
                     <div class="qds-search-box">
                         <i class="fa-solid fa-magnifying-glass"></i>

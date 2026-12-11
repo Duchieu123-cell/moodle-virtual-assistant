@@ -10,7 +10,7 @@ defined('MOODLE_INTERNAL') || die();
 function xmldb_local_mychatbot_upgrade($oldversion): bool {
     global $DB;
     $dbman = $DB->get_manager();
-    $newversion = 2026112902; // Cập nhật phiên bản mới nhất cũng như reset lại các bảng để đảm bảo tính toàn vẹn của dữ liệu và có thể test lại từ đầu.
+    $newversion = 2026121001; // Cập nhật phiên bản mới nhất cũng như reset lại các bảng để đảm bảo tính toàn vẹn của dữ liệu và có thể test lại từ đầu.
 
     if ($oldversion < $newversion) {
         

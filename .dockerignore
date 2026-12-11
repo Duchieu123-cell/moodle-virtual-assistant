@@ -13,9 +13,13 @@ __pycache__/
 *.db-shm
 *.md
 .env*
+*.pem
+*.key
 .gitignore
 .python-version
 compose.yaml
+compose.prod.yaml
+deploy/
 files/
 tests/
 AGENTS.md

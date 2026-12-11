@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 PINECONE_API_KEY = settings.PINECONE_API_KEY
 ES_URL = settings.ES_URL
-ES_INDEX_NAME = PINECONE_INDEX_NAME = "moodle-files"
+ES_INDEX_NAME = PINECONE_INDEX_NAME = settings.VECTOR_INDEX_NAME
 
 
 # ===============================================================

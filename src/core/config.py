@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = None
     TAVILY_API_KEY: str | None = None
     ES_URL: str | None = None
+    VECTOR_INDEX_NAME: str = "moodle-files"
     PROJECT_NAME: str = "moodle-virtual-assistant"
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING"] = "INFO"
 

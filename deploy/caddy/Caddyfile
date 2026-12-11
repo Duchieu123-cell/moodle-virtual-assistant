@@ -1,0 +1,18 @@
+www.{$APP_DOMAIN} {
+    redir https://{$APP_DOMAIN}{uri} permanent
+}
+
+{$APP_DOMAIN} {
+    encode zstd gzip
+
+    request_body {
+        max_size 64MB
+    }
+
+    reverse_proxy moodle:80 {
+        transport http {
+            read_timeout 180s
+            write_timeout 180s
+        }
+    }
+}

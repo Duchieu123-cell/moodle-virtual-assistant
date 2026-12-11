@@ -2,6 +2,7 @@
 FROM moodlehq/moodle-php-apache:8.2
 
 ARG MOODLE_TAG=v4.5.8
+ENV APACHE_DOCUMENT_ROOT=/var/www/html
 
 # Đảm bảo có curl và ca-certificates để tải tarball Moodle 4.5.8 chính thức
 RUN apt-get update && \

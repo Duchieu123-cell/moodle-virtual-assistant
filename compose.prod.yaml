@@ -84,6 +84,7 @@ services:
     container_name: moodle-lms
     restart: unless-stopped
     environment:
+      APACHE_DOCUMENT_ROOT: "/var/www/html"
       MOODLE_DB_HOST: "mariadb"
       MOODLE_DB_PORT: "3306"
       MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"
@@ -117,6 +118,7 @@ services:
     restart: unless-stopped
     command: ["cron"]
     environment:
+      APACHE_DOCUMENT_ROOT: "/var/www/html"
       MOODLE_DB_HOST: "mariadb"
       MOODLE_DB_PORT: "3306"
       MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"

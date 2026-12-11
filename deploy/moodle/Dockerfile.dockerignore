@@ -1,0 +1,4 @@
+*
+!mychatbot/
+!deploy/moodle/config.php
+!deploy/moodle/entrypoint.sh

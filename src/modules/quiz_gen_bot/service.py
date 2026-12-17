@@ -250,12 +250,16 @@ class QuizGenService:
                 type="quiz_generate_error",
             )
 
-        context_parts = [f"--- File: {safe_filename} ---"]
-        total_chars = len(context_parts[0])
-        for doc in valid_docs:
+        context_parts: list[str] = []
+        total_chars = 0
+        for idx, doc in enumerate(valid_docs, start=1):
             page_info = doc.metadata.get("page", "Unknown Page")
-            chunk = f"--- Page {page_info} ---\n{doc.page_content}"
-            if total_chars + len(chunk) + 2 > MAX_CONTEXT_CHARS:
+            chunk = f"--- Section {idx} ---\n{doc.page_content}"
+            sep_len = 2 if context_parts else 0
+            if total_chars + sep_len + len(chunk) > MAX_CONTEXT_CHARS:
+                if not context_parts:
+                    context_parts.append(chunk[:MAX_CONTEXT_CHARS])
+                    total_chars = len(context_parts[0])
                 logger.warning(
                     "Truncating quiz document context at %d chars (page %s) to fit LLM limit",
                     total_chars,
@@ -263,7 +267,7 @@ class QuizGenService:
                 )
                 break
             context_parts.append(chunk)
-            total_chars += len(chunk) + 2
+            total_chars += sep_len + len(chunk)
 
         return "\n\n".join(context_parts)
 

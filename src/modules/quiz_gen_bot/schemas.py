@@ -4,13 +4,24 @@ from pydantic import BaseModel, Field, field_validator
 class Question(BaseModel):
     """A single quiz question with options and the correct answer."""
 
-    question_text: str = Field(..., description="Nội dung câu hỏi trắc nghiệm")
+    question_text: str = Field(
+        ...,
+        description=(
+            "Nội dung câu hỏi trắc nghiệm độc lập, tự đầy đủ ngữ cảnh (self-contained) để học viên làm trực tiếp trên Moodle không cần file/slide/hình gốc. "
+            "Nếu hỏi về ví dụ, tình huống hoặc mã nguồn, phải nhúng đầy đủ ví dụ/dữ liệu/đoạn mã (dùng ```lang ... ```) ngay trong question_text; "
+            "tuyệt đối không nhắc tới hình vẽ, sơ đồ, bảng biểu, số trang, file hay ví dụ bên ngoài."
+        ),
+    )
     options: list[str] = Field(..., description="Danh sách 4 đáp án (A, B, C, D)")
     correct_answer_index: int = Field(
         ..., description="Vị trí index (0-3) của đáp án đúng trong list options"
     )
     explanation: str = Field(
-        ..., description="Giải thích chi tiết tại sao đáp án này đúng theo logic"
+        ...,
+        description=(
+            "Giải thích chi tiết, tự đầy đủ theo logic chuyên môn tại sao đáp án đúng và các đáp án khác sai "
+            "(không trích dẫn kiểu 'theo trang X', 'như trong hình/file tài liệu')."
+        ),
     )
     cognitive_level: str = Field(
         ..., description="Mức độ nhận thức (Remember, Understand, hoặc Apply)"

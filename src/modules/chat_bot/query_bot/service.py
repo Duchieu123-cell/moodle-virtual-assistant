@@ -32,7 +32,7 @@ class QueryService():
                 chain = (
                     PROMPT_FIX_BUG |
                     ChatGroq(
-                        model_name="qwen/qwen3.8-27b",
+                        model_name="openai/gpt-oss-120b",
                         temperature=0,
                         groq_api_key=GROQ_API_KEY
                     ) |

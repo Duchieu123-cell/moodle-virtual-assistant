@@ -1,4 +1,47 @@
 services:
+  elasticsearch:
+    build:
+      context: ./elasticsearch-analysis-vietnamese-9.3.0
+      dockerfile: Dockerfile
+      args:
+        ES_VERSION: "9.3.0"
+    image: elasticsearch-vietnamese
+    container_name: es-vi
+    restart: on-failure
+    ports:
+      - "9200:9200"
+    volumes:
+      # Giữ nguyên dữ liệu index Elasticsearch local hiện có
+      - ./elasticsearch-analysis-vietnamese-9.3.0/data:/usr/share/elasticsearch/data
+    environment:
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+      discovery.type: "single-node"
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    networks:
+      - assistant_net
+
+  kibana:
+    image: "docker.elastic.co/kibana/kibana:9.3.0"
+    container_name: kibana
+    restart: on-failure
+    ports:
+      - "5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: "http://elasticsearch:9200"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - assistant_net
+
   fastapi-app:
     build:
       context: .
@@ -8,7 +51,10 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - .env.docker
+      - .env
+    environment:
+      # Luôn trỏ vào Elasticsearch qua DNS nội bộ của mạng assistant_net (ghi đè ES_URL trong .env)
+      ES_URL: "http://elasticsearch:9200"
     volumes:
       # Đồng bộ trực tiếp code Python từ VS Code vào container (không cần docker build khi sửa src/)
       - ./src:/code/src
@@ -18,13 +64,18 @@ services:
       - ingest_files:/code/files
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Chế độ A (mặc định — khuyến nghị cho app AI/ML nặng):
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
     # Sửa xong các file trên VS Code -> bấm 1 nút Restart (↻) trên Docker Desktop để áp dụng code mới.
-    # Nếu muốn Chế độ B (tự động reload mỗi khi bấm Ctrl+S trong src/), bỏ dấu '#' ở 2 dòng command bên dưới:
-    # command: >
-    #   sh -c "exec uvicorn src.main:app --host 0.0.0.0 --port ${PORT:-8000} --reload --reload-dir /code/src"
     restart: "no"
+    networks:
+      - assistant_net
 
 volumes:
   hf_cache:
   ingest_files:
+
+networks:
+  assistant_net:
+    driver: bridge

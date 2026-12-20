@@ -142,7 +142,7 @@ Moodle_VirtualAssistant_BE/
 │       ├── vector_database/         # Hybrid Search (Pinecone + Elasticsearch + CrossEncoder + synonyms)
 │       └── vision_processor/        # Phân tích hình ảnh/sơ đồ trên slide/giáo trình qua Groq Vision
 ├── mychatbot/                       # Bản sao tham chiếu plugin Moodle 4.5.x (local_mychatbot)
-├── compose.yaml                     # Cấu hình Docker Compose (bind mount src/ + volumes cache model & SQLite)
+├── compose.yaml                     # Docker Compose local dev (fastapi-app + elasticsearch vi_tokenizer + kibana trên assistant_net)
 ├── Dockerfile                       # Multi-stage python:3.12-slim-bookworm + uv (PyTorch CPU, không chứa dev deps)
 ├── pyproject.toml                   # Khai báo direct dependencies, nhóm dev & PyTorch CPU index
 ├── uv.lock                          # File khóa đa nền tảng (Windows/Linux + SHA256 hashes)
@@ -200,13 +200,26 @@ Sau khi khởi động thành công, truy cập tài liệu OpenAPI tương tác
 
 ### 4. Chạy bằng Docker (Docker Compose — Khuyến nghị)
 
-Tạo file `.env.docker` (với `ES_URL=http://host.docker.internal:9200` nếu Elasticsearch chạy trên máy host), sau đó chạy **1 lần duy nhất**:
+File `compose.yaml` đã đóng gói sẵn cả 3 dịch vụ **`elasticsearch`** (kèm plugin `vi_tokenizer`), **`kibana`** và **`fastapi-app`** trong cùng mạng nội bộ **`assistant_net`**.
+
+Tạo file `.env.docker` chứa các API key (không cần trỏ `ES_URL` sang `host.docker.internal` vì `compose.yaml` tự động ghi đè `ES_URL=http://elasticsearch:9200` trong mạng nội bộ), sau đó chạy:
 
 ```bash
-docker compose up -d --build
+# Nếu trước đây từng chạy stack ES riêng trong thư mục con, dừng trước để tránh trùng container es-vi / cổng 9200, 5601
+docker compose -f elasticsearch-analysis-vietnamese-9.3.0/docker-compose.yaml down
+
+# Khởi chạy toàn bộ stack local (thêm --build nếu cần build lại image)
+docker compose up -d
 ```
 
-Cấu hình trong `compose.yaml` đã gắn:
+Các địa chỉ truy cập trên máy local sau khi stack khởi chạy:
+- **FastAPI OpenAPI Docs**: `http://127.0.0.1:8000/docs`
+- **Elasticsearch REST API**: `http://127.0.0.1:9200`
+- **Kibana Dev Tools / UI**: `http://127.0.0.1:5601`
+
+Cấu hình trong `compose.yaml` đã gắn sẵn:
+- **Mạng nội bộ `assistant_net` + `healthcheck`**: `kibana` và `fastapi-app` chỉ khởi chạy sau khi `elasticsearch` đạt trạng thái `healthy` và giao tiếp trực tiếp qua `http://elasticsearch:9200`.
+- **Bind mount `./elasticsearch-analysis-vietnamese-9.3.0/data:/usr/share/elasticsearch/data`**: Bảo toàn dữ liệu chỉ mục Elasticsearch local hiện có.
 - **Bind mount `./src:/code/src`**: Khi sửa code Python trong `src/` trên VS Code, bạn **không cần xóa container hay `docker build` lại** — chỉ cần bấm **1 nút Restart (↻)** trên Docker Desktop (hoặc mở dòng `command` `--reload` trong `compose.yaml` nếu muốn tự reload mỗi khi lưu file).
 - **Named volume `hf_cache:/root/.cache/huggingface`**: Giữ vĩnh viễn ~1.65 GB model HuggingFace giữa các lần restart/rebuild.
 - **Named volume `ingest_files:/code/files`**: Lưu bền vững hàng đợi SQLite (`ingest_jobs.db`) và file staging.

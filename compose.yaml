@@ -5,17 +5,16 @@ services:
       dockerfile: Dockerfile
       args:
         ES_VERSION: "9.3.0"
-    image: elasticsearch-vietnamese
+    image: elasticsearch-vietnamese:9.3.0
     container_name: es-vi
     restart: on-failure
     ports:
       - "9200:9200"
     volumes:
-      # Giữ nguyên dữ liệu index Elasticsearch local hiện có
-      - ./elasticsearch-analysis-vietnamese-9.3.0/data:/usr/share/elasticsearch/data
+      - es_data:/usr/share/elasticsearch/data
     environment:
       ES_JAVA_OPTS: "-Xms1g -Xmx1g"
-      bootstrap.memory_lock: "true"
+      # bootstrap.memory_lock: "true"
       discovery.type: "single-node"
       xpack.security.enabled: "false"
       xpack.ml.enabled: "false"
@@ -62,8 +61,6 @@ services:
       - hf_cache:/root/.cache/huggingface
       # Lưu bền vững SQLite ingest_jobs.db & file staging trên Linux ext4 (an toàn cho SQLite WAL)
       - ingest_files:/code/files
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -74,6 +71,7 @@ services:
 
 volumes:
   hf_cache:
+  es_data:
   ingest_files:
 
 networks:

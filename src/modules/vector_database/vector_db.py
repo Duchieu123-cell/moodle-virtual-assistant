@@ -201,39 +201,6 @@ class VectorDatabase:
             await self._pinecone_store.__aenter__()
             self._pinecone_async_loop = loop
 
-    async def startup(self) -> None:
-        """Khởi tạo sớm persistent Pinecone async session khi FastAPI startup."""
-        try:
-            await self._ensure_pinecone_async_session()
-        except Exception as e:
-            logger.warning("Failed to pre-warm Pinecone async store: %s", str(e))
-
-    async def close(self):
-        """Đóng kết nối AsyncElasticsearch và PineconeVectorStore khi FastAPI shutdown."""
-        if isinstance(self._pinecone_store, PineconeVectorStore):
-            try:
-                running_loop = asyncio.get_running_loop()
-                if (
-                    self._pinecone_store._async_index_context_open
-                    and self._pinecone_async_loop is running_loop
-                ):
-                    await self._pinecone_store.aclose()
-                elif self._pinecone_store._async_index_context_open:
-                    self._pinecone_store._async_index_context_open = False
-                    self._pinecone_store._async_index_ctx_manager = None
-                    if not self._pinecone_store._async_index_provided:
-                        self._pinecone_store._async_index = None
-            except Exception as e:
-                logger.warning("Error closing Pinecone async store: %s", str(e))
-            finally:
-                self._pinecone_async_loop = None
-
-        if self.es_client is not None:
-            try:
-                await self.es_client.close()
-            except Exception as e:
-                logger.warning("Error closing Elasticsearch client: %s", str(e))
-
     def _build_synonym_dict(self, raw_synonyms: list[str]) -> dict[str, list[str]]:
         """
         Biến đổi danh sách synonym thành dictionary (hỗ trợ gộp nếu 1 từ xuất hiện ở nhiều dòng).
@@ -414,7 +381,59 @@ class VectorDatabase:
         for res in results:
             if isinstance(res, Exception):
                 logger.warning("Failed to purge stale chunks for prefix %s: %s", doc_prefix, res)
+    
+    def _build_pinecone_search_kwargs(
+        self,
+        k_search: int,
+        metadata_filters: dict | None,
+        strict_filter: bool,
+    ) -> dict:
+        search_kwargs: dict = {"k": k_search}
+        if not metadata_filters:
+            return search_kwargs
 
+        pinecone_filter = {
+            k: v
+            for k, v in metadata_filters.items()
+            if v is not None and (strict_filter or k != "course_name")
+        }
+        if pinecone_filter:
+            search_kwargs["filter"] = pinecone_filter
+        return search_kwargs
+    
+    async def start(self) -> None:
+        """Khởi tạo sớm persistent Pinecone async session khi FastAPI start."""
+        try:
+            await self._ensure_pinecone_async_session()
+        except Exception as e:
+            logger.warning("Failed to pre-warm Pinecone async store: %s", str(e))
+
+    async def close(self):
+        """Đóng kết nối AsyncElasticsearch và PineconeVectorStore khi FastAPI shutdown."""
+        if isinstance(self._pinecone_store, PineconeVectorStore):
+            try:
+                running_loop = asyncio.get_running_loop()
+                if (
+                    self._pinecone_store._async_index_context_open
+                    and self._pinecone_async_loop is running_loop
+                ):
+                    await self._pinecone_store.aclose()
+                elif self._pinecone_store._async_index_context_open:
+                    self._pinecone_store._async_index_context_open = False
+                    self._pinecone_store._async_index_ctx_manager = None
+                    if not self._pinecone_store._async_index_provided:
+                        self._pinecone_store._async_index = None
+            except Exception as e:
+                logger.warning("Error closing Pinecone async store: %s", str(e))
+            finally:
+                self._pinecone_async_loop = None
+
+        if self.es_client is not None:
+            try:
+                await self.es_client.close()
+            except Exception as e:
+                logger.warning("Error closing Elasticsearch client: %s", str(e))
+                
     async def add_file_to_index(self, file_path: str, metadata: dict) -> bool:
         """
         Trích xuất nội dung từ file, chia chunk bảo toàn cấu trúc Bảng/Vision,
@@ -541,25 +560,6 @@ class VectorDatabase:
             logger.exception("Lỗi khi xử lý file %s: %s", file_path, e)
             return False
 
-    def _build_pinecone_search_kwargs(
-        self,
-        k_search: int,
-        metadata_filters: dict | None,
-        strict_filter: bool,
-    ) -> dict:
-        search_kwargs: dict = {"k": k_search}
-        if not metadata_filters:
-            return search_kwargs
-
-        pinecone_filter = {
-            k: v
-            for k, v in metadata_filters.items()
-            if v is not None and (strict_filter or k != "course_name")
-        }
-        if pinecone_filter:
-            search_kwargs["filter"] = pinecone_filter
-        return search_kwargs
-
     async def search_with_rerank(
         self,
         query: str,
@@ -669,7 +669,6 @@ class VectorDatabase:
         except Exception as e:
             logger.exception("Có lỗi khi thực hiện search_with_rerank: %s", e)
             return []
-
 
 class VectorDatabaseSingleton:
     _instance: VectorDatabase | None = None

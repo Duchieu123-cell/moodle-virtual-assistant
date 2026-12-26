@@ -21,7 +21,7 @@ from src.modules.vector_database.vector_db import VectorDatabaseSingleton
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await VectorDatabaseSingleton.get().startup()
+    await VectorDatabaseSingleton.get().start()
     await IngestionWorkerSingleton.get().start()
     yield
     await IngestionWorkerSingleton.get().stop()

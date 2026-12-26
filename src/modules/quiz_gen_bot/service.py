@@ -140,49 +140,6 @@ class QuizGenService:
         return [], last_error
 
     @staticmethod
-    async def quiz_generate(
-        context: str | None, request: str, num_easy: int, num_medium: int, num_hard: int
-    ) -> dict:
-        """
-        Hàm chính tạo quiz: Sử dụng thuật toán chạy song song (Async)
-        để tổng hợp các câu hỏi từ 3 mức độ nhận thức khác nhau.
-        """
-        level_specs = [
-            ("easy", num_easy),
-            ("medium", num_medium),
-            ("hard", num_hard),
-        ]
-        tasks = [
-            QuizGenService._generate_for_level(context, request, count, level_key)
-            for level_key, count in level_specs
-        ]
-
-        results = await asyncio.gather(*tasks)
-
-        all_questions: list[Question] = []
-        active_errors: list[Exception] = []
-        active_levels = sum(1 for _, count in level_specs if count > 0)
-
-        for (level_key, count), (q_list, err) in zip(level_specs, results):
-            logger.info("Generated %d/%d questions for level '%s'", len(q_list), count, level_key)
-            all_questions.extend(q_list)
-            if count > 0 and err is not None:
-                active_errors.append(err)
-
-        logger.info("Generated %d questions total", len(all_questions))
-
-        # Nếu có câu hỏi yêu cầu nhưng tất cả đều thất bại do lỗi LLM/API ngoài ý muốn
-        if not all_questions and active_levels > 0 and len(active_errors) == active_levels:
-            if not all(isinstance(err, ValueError) for err in active_errors):
-                raise InternalServerError(
-                    message="Failed to generate quiz from LLM provider",
-                    type="quiz_generate_error",
-                )
-
-        final_quiz = GeneratedQuiz(questions=all_questions)
-        return final_quiz.model_dump()
-
-    @staticmethod
     def _resolve_upload_mimetype(filename: str, raw_content_type: str | None) -> str:
         raw_mime = (raw_content_type or "").split(";", 1)[0].strip().lower()
         if raw_mime == "application/pdf":
@@ -270,6 +227,49 @@ class QuizGenService:
             total_chars += sep_len + len(chunk)
 
         return "\n\n".join(context_parts)
+    
+    @staticmethod
+    async def quiz_generate(
+        context: str | None, request: str, num_easy: int, num_medium: int, num_hard: int
+    ) -> dict:
+        """
+        Hàm chính tạo quiz: Sử dụng thuật toán chạy song song (Async)
+        để tổng hợp các câu hỏi từ 3 mức độ nhận thức khác nhau.
+        """
+        level_specs = [
+            ("easy", num_easy),
+            ("medium", num_medium),
+            ("hard", num_hard),
+        ]
+        tasks = [
+            QuizGenService._generate_for_level(context, request, count, level_key)
+            for level_key, count in level_specs
+        ]
+
+        results = await asyncio.gather(*tasks)
+
+        all_questions: list[Question] = []
+        active_errors: list[Exception] = []
+        active_levels = sum(1 for _, count in level_specs if count > 0)
+
+        for (level_key, count), (q_list, err) in zip(level_specs, results):
+            logger.info("Generated %d/%d questions for level '%s'", len(q_list), count, level_key)
+            all_questions.extend(q_list)
+            if count > 0 and err is not None:
+                active_errors.append(err)
+
+        logger.info("Generated %d questions total", len(all_questions))
+
+        # Nếu có câu hỏi yêu cầu nhưng tất cả đều thất bại do lỗi LLM/API ngoài ý muốn
+        if not all_questions and active_levels > 0 and len(active_errors) == active_levels:
+            if not all(isinstance(err, ValueError) for err in active_errors):
+                raise InternalServerError(
+                    message="Failed to generate quiz from LLM provider",
+                    type="quiz_generate_error",
+                )
+
+        final_quiz = GeneratedQuiz(questions=all_questions)
+        return final_quiz.model_dump()
 
     @staticmethod
     async def quiz_generate_process(

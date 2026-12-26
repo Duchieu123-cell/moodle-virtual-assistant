@@ -42,11 +42,6 @@ def format_time_vn(timestamp: int) -> str:
     return dt.strftime("%H:%M %d/%m/%Y")
 
 
-def convert_time_vn(time_str: str) -> str:
-    """Helper tương thích ngược chuyển 'YYYY-MM-DD HH:MM:SS' sang 'HH:MM DD/MM/YYYY'."""
-    dt = datetime.strptime(time_str, "%Y-%m-%d %H:%M:%S")
-    return dt.strftime("%H:%M %d/%m/%Y")
-
 
 def _clean_plain_reminder(raw_text: str | None) -> str:
     """Làm sạch kết quả LLM thành văn bản thuần từng dòng tương thích với chatbot.js."""
@@ -323,7 +318,7 @@ class QuizReminderService:
         return cls._llm
 
     @classmethod
-    def find_next_slot(
+    def _find_next_slot(
         cls,
         start_search_ts: int,
         time_close_ts: int,
@@ -372,42 +367,6 @@ class QuizReminderService:
 
         return suggested_dt
 
-    @classmethod
-    def suggest_schedule_for_white_quizzes(
-        cls,
-        white_quizzes_sorted: list[dict[str, Any]],
-        time_now: int,
-        has_urgent_quizzes: bool = False,
-    ) -> dict[int, int | None]:
-        """
-        Xếp lịch tuần tự không trùng lặp cho các quiz mức bình thường (white alert).
-        Khi không có quiz khẩn cấp (red/orange), bắt đầu tìm khe sau 1 giờ;
-        khi có quiz khẩn cấp, dời mốc bắt đầu sang sau 6 giờ để ưu tiên hoàn thành bài gấp trước.
-        """
-        suggestions_map: dict[int, int | None] = {}
-        start_offset_sec = 6 * 3600 if has_urgent_quizzes else 3600
-        next_available_slot_ts = int(time_now) + start_offset_sec
-
-        for quiz in white_quizzes_sorted:
-            time_limit_sec = int(quiz.get("quiz_time_limit") or 0)
-            effective_duration = (
-                time_limit_sec if time_limit_sec > 0 else cls.DEFAULT_QUIZ_DURATION_SEC
-            )
-            suggested_dt = cls.find_next_slot(
-                next_available_slot_ts,
-                int(quiz["quiz_time_close"]),
-                time_limit_sec,
-            )
-
-            if suggested_dt is not None:
-                suggested_ts = int(suggested_dt.timestamp())
-                suggestions_map[quiz["quiz_id"]] = suggested_ts
-                next_available_slot_ts = suggested_ts + effective_duration + cls.BREAK_TIME_SEC
-            else:
-                suggestions_map[quiz["quiz_id"]] = None
-
-        return suggestions_map
-
     @staticmethod
     def _build_fallback_text(
         focus_quizzes: list[dict[str, Any]],
@@ -443,6 +402,80 @@ class QuizReminderService:
 
         lines.append("Chúc bạn làm bài thật tốt và đạt điểm cao!")
         return "\n".join(lines)
+    
+    @classmethod
+    def _compute_quiz_priority(
+        cls,
+        time_close: int,
+        missed_count: int,
+        total_quizzes: int,
+        time_now: int,
+        w_time: float,
+        w_missed: float,
+    ) -> tuple[float, int]:
+        time_left_sec = max(time_close - time_now, 0)
+        time_left_hours = time_left_sec / 3600.0
+        max_time_window_hours = 72.0
+
+        t = min(time_left_hours, max_time_window_hours)
+        time_urgency = 1.0 - (t / max_time_window_hours)
+
+        safe_total = max(0, int(total_quizzes))
+        safe_missed = max(0, int(missed_count))
+        if safe_total > 0:
+            safe_missed = min(safe_missed, safe_total)
+
+        s = cls.SMOOTH
+        missed_score = (safe_missed + s) / (safe_total + 2 * s)
+        missed_score = max(0.0, min(1.0, missed_score))
+
+        bonus = 0.0
+        severity_level = -1  # white alert (normal)
+        if time_left_hours <= cls.red_urgent_threshold:
+            bonus = 0.15
+            severity_level = 1  # red alert (high)
+        elif time_left_hours <= cls.orange_urgent_threshold:
+            bonus = 0.10
+            severity_level = 0  # orange alert (medium)
+
+        score = w_time * time_urgency + w_missed * missed_score + bonus
+        return score, severity_level
+
+    @classmethod
+    def suggest_schedule_for_white_quizzes(
+        cls,
+        white_quizzes_sorted: list[dict[str, Any]],
+        time_now: int,
+        has_urgent_quizzes: bool = False,
+    ) -> dict[int, int | None]:
+        """
+        Xếp lịch tuần tự không trùng lặp cho các quiz mức bình thường (white alert).
+        Khi không có quiz khẩn cấp (red/orange), bắt đầu tìm khe sau 1 giờ;
+        khi có quiz khẩn cấp, dời mốc bắt đầu sang sau 6 giờ để ưu tiên hoàn thành bài gấp trước.
+        """
+        suggestions_map: dict[int, int | None] = {}
+        start_offset_sec = 6 * 3600 if has_urgent_quizzes else 3600
+        next_available_slot_ts = int(time_now) + start_offset_sec
+
+        for quiz in white_quizzes_sorted:
+            time_limit_sec = int(quiz.get("quiz_time_limit") or 0)
+            effective_duration = (
+                time_limit_sec if time_limit_sec > 0 else cls.DEFAULT_QUIZ_DURATION_SEC
+            )
+            suggested_dt = cls._find_next_slot(
+                next_available_slot_ts,
+                int(quiz["quiz_time_close"]),
+                time_limit_sec,
+            )
+
+            if suggested_dt is not None:
+                suggested_ts = int(suggested_dt.timestamp())
+                suggestions_map[quiz["quiz_id"]] = suggested_ts
+                next_available_slot_ts = suggested_ts + effective_duration + cls.BREAK_TIME_SEC
+            else:
+                suggestions_map[quiz["quiz_id"]] = None
+
+        return suggestions_map
 
     @classmethod
     async def create_quiz_reminder(
@@ -664,44 +697,6 @@ class QuizReminderService:
         return best_arm_id, cls.STRATEGIES[best_arm_id]
 
     @classmethod
-    def compute_quiz_priority(
-        cls,
-        time_close: int,
-        missed_count: int,
-        total_quizzes: int,
-        time_now: int,
-        w_time: float,
-        w_missed: float,
-    ) -> tuple[float, int]:
-        time_left_sec = max(time_close - time_now, 0)
-        time_left_hours = time_left_sec / 3600.0
-        max_time_window_hours = 72.0
-
-        t = min(time_left_hours, max_time_window_hours)
-        time_urgency = 1.0 - (t / max_time_window_hours)
-
-        safe_total = max(0, int(total_quizzes))
-        safe_missed = max(0, int(missed_count))
-        if safe_total > 0:
-            safe_missed = min(safe_missed, safe_total)
-
-        s = cls.SMOOTH
-        missed_score = (safe_missed + s) / (safe_total + 2 * s)
-        missed_score = max(0.0, min(1.0, missed_score))
-
-        bonus = 0.0
-        severity_level = -1  # white alert (normal)
-        if time_left_hours <= cls.red_urgent_threshold:
-            bonus = 0.15
-            severity_level = 1  # red alert (high)
-        elif time_left_hours <= cls.orange_urgent_threshold:
-            bonus = 0.10
-            severity_level = 0  # orange alert (medium)
-
-        score = w_time * time_urgency + w_missed * missed_score + bonus
-        return score, severity_level
-
-    @classmethod
     async def check_quiz(cls, request: QuizReminderRequestItem) -> QuizReminderResponse:
         # === BƯỚC 1: CHỌN CHIẾN LƯỢC (ARM) ===
         chosen_arm_id, chosen_strategy = cls.choose_best_arm(request.arms_state)
@@ -724,7 +719,7 @@ class QuizReminderService:
             )
 
             for quiz in course.quizzes:
-                quiz_priority, severity_level = cls.compute_quiz_priority(
+                quiz_priority, severity_level = cls._compute_quiz_priority(
                     time_close=quiz.quiz_timeclose,
                     missed_count=course.missed_quizzes_count,
                     total_quizzes=course.total_quizzes_of_course,

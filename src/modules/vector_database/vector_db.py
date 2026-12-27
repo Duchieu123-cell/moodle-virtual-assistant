@@ -1,24 +1,26 @@
 import asyncio
 import logging
-import re
 import uuid
 import weakref
 
+import numpy as np
 from elasticsearch import AsyncElasticsearch, helpers
 from langchain_classic.retrievers import EnsembleRetriever
-from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
-from langchain_core.retrievers import BaseRetriever
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_pinecone import PineconeVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-import numpy as np
 from pinecone import Pinecone, ServerlessSpec
 from sentence_transformers import CrossEncoder
 from torch import nn
 
 from src.core.config import settings
 from src.modules.file_processor.service import FileProcessService
+from src.modules.vector_database.es_retriever import (
+    ElasticsearchBM25Retriever,
+    build_es_index_body,
+)
+from src.modules.vector_database.synonym_expander import SynonymExpander
 from src.modules.vector_database.synonyms import synonym_list
 
 logger = logging.getLogger(__name__)
@@ -27,98 +29,20 @@ PINECONE_API_KEY = settings.PINECONE_API_KEY
 ES_URL = settings.ES_URL
 ES_INDEX_NAME = PINECONE_INDEX_NAME = settings.VECTOR_INDEX_NAME
 
-
-# ===============================================================
-# CLASS CUSTOM RETRIEVER CHO ELASTICSEARCH (BM25 + FILTER/BOOST)
-# ===============================================================
-class ElasticsearchBM25Retriever(BaseRetriever):
-    """
-    Custom Retriever thực hiện tìm kiếm BM25 trực tiếp trên Elasticsearch,
-    hỗ trợ lọc cứng (strict_filter) hoặc ưu tiên (boost) theo metadata.
-    """
-
-    client: AsyncElasticsearch
-    index_name: str
-    k: int
-    target_course: str | None = None
-    metadata_filters: dict | None = None
-    strict_filter: bool = False
-
-    def _get_relevant_documents(
-        self, query: str, *, run_manager: CallbackManagerForRetrieverRun = None
-    ) -> list[Document]:
-        raise NotImplementedError("Use ainvoke instead for async support")
-
-    async def _aget_relevant_documents(
-        self, query: str, *, run_manager: CallbackManagerForRetrieverRun = None
-    ) -> list[Document]:
-        filter_clauses = []
-        should_clauses = []
-
-        if self.metadata_filters:
-            for key, value in self.metadata_filters.items():
-                if value is None:
-                    continue
-                if self.strict_filter or key != "course_name":
-                    filter_clauses.append(
-                        {"match_phrase": {f"metadata.{key}": value}}
-                    )
-
-        if not self.strict_filter and self.target_course:
-            should_clauses.append(
-                {
-                    "match_phrase": {
-                        "metadata.course_name": {
-                            "query": self.target_course,
-                            "boost": 2.0,
-                        }
-                    }
-                }
-            )
-
-        bool_query: dict = {
-            "must": [
-                {
-                    "match": {
-                        "text": {
-                            "query": query,
-                        }
-                    }
-                }
-            ]
-        }
-        if filter_clauses:
-            bool_query["filter"] = filter_clauses
-        if should_clauses:
-            bool_query["should"] = should_clauses
-
-        try:
-            response = await self.client.search(
-                index=self.index_name,
-                size=self.k,
-                query={"bool": bool_query},
-            )
-        except Exception as e:
-            logger.warning("Elasticsearch search skipped (%s): %s", self.index_name, e)
-            return []
-
-        documents = []
-        for hit in response.get("hits", {}).get("hits", []):
-            source = hit.get("_source", {})
-            documents.append(
-                Document(
-                    page_content=source.get("text", ""),
-                    metadata=source.get("metadata", {}),
-                )
-            )
-        return documents
+_CHUNK_SEPARATORS = [
+    "\n\n[Nội dung phân tích từ Hình ảnh/Sơ đồ]\n",
+    "\n\n[Bảng dữ liệu",
+    "\n\n",
+    "\n",
+    ". ",
+    " ",
+    "",
+]
+_SOFT_COURSE_BONUS_SCORE = 0.15
 
 
-# ===============================================================
-# MAIN VECTOR DATABASE CLASS
-# ===============================================================
 class VectorDatabase:
-    def __init__(self):
+    def __init__(self) -> None:
         self.pc = Pinecone(api_key=PINECONE_API_KEY)
         self._ensure_pinecone_index()
         self._pinecone_index = self.pc.Index(PINECONE_INDEX_NAME)
@@ -158,13 +82,9 @@ class VectorDatabase:
             activation_fn=nn.Sigmoid(),
         )
 
-        # 4. Chuẩn bị Dictionary và compile Regex 1 lần cho việc map từ đồng nghĩa
-        self.synonym_dict = self._build_synonym_dict(synonym_list)
-        self._synonym_pattern: re.Pattern | None = None
-        if self.synonym_dict:
-            sorted_keys = sorted(self.synonym_dict.keys(), key=len, reverse=True)
-            pattern_str = r"(?<!\w)(" + "|".join(map(re.escape, sorted_keys)) + r")(?!\w)"
-            self._synonym_pattern = re.compile(pattern_str, re.IGNORECASE)
+        # 4. Chuẩn bị bộ mở rộng từ đồng nghĩa song ngữ Việt-Anh
+        self._synonym_expander = SynonymExpander(synonym_list)
+        self.synonym_dict = self._synonym_expander.synonym_dict
 
     async def _ensure_pinecone_async_session(self) -> None:
         """Giữ async session của PineconeVectorStore mở dùng chung an toàn giữa các coroutine song song."""
@@ -201,68 +121,11 @@ class VectorDatabase:
             await self._pinecone_store.__aenter__()
             self._pinecone_async_loop = loop
 
-    def _build_synonym_dict(self, raw_synonyms: list[str]) -> dict[str, list[str]]:
-        """
-        Biến đổi danh sách synonym thành dictionary (hỗ trợ gộp nếu 1 từ xuất hiện ở nhiều dòng).
-        """
-        syn_dict: dict[str, list[str]] = {}
-        for line in raw_synonyms:
-            terms = [t.strip().lower() for t in line.split(",") if t.strip()]
-            for term in terms:
-                existing = syn_dict.setdefault(term, [])
-                for other in terms:
-                    if other != term and other not in existing:
-                        existing.append(other)
-        return syn_dict
-
     def _expand_query_with_synonyms(self, query: str, max_expansion: int = 4) -> list[str]:
-        """
-        Mở rộng câu truy vấn với từ đồng nghĩa theo vòng tròn (round-robin) trên mọi cụm khớp,
-        giới hạn số biến thể tối đa (max_expansion) để tránh nghẽn CPU khi Rerank.
-        """
-        if not self._synonym_pattern or not self.synonym_dict or max_expansion <= 1:
-            return [query]
+        """Ủy quyền sang SynonymExpander (giữ tương thích ngược cho unit tests)."""
+        return self._synonym_expander.expand(query, max_expansion=max_expansion)
 
-        tokens = self._synonym_pattern.split(query)
-        matched_positions: list[tuple[int, list[str]]] = []
-        for idx, token in enumerate(tokens):
-            if not token:
-                continue
-            synonyms = self.synonym_dict.get(token.lower())
-            if synonyms:
-                matched_positions.append((idx, synonyms))
-
-        if not matched_positions:
-            return [query]
-
-        expanded_queries = [query]
-        max_syn_depth = max(len(syns) for _, syns in matched_positions)
-
-        # Thay thế công bằng từng cụm khớp theo lượt (round-robin)
-        for syn_idx in range(max_syn_depth):
-            for pos, syns in matched_positions:
-                if syn_idx >= len(syns):
-                    continue
-                variant_tokens = list(tokens)
-                variant_tokens[pos] = syns[syn_idx]
-                variant = "".join(variant_tokens)
-                if variant not in expanded_queries:
-                    expanded_queries.append(variant)
-                if len(expanded_queries) >= max_expansion:
-                    return expanded_queries
-
-        # Nếu có từ 2 cụm khớp trở lên và còn ngân sách, thêm 1 biến thể thay thế đồng thời
-        if len(matched_positions) >= 2 and len(expanded_queries) < max_expansion:
-            all_replaced = list(tokens)
-            for pos, syns in matched_positions:
-                all_replaced[pos] = syns[0]
-            combined = "".join(all_replaced)
-            if combined not in expanded_queries:
-                expanded_queries.append(combined)
-
-        return expanded_queries
-
-    def _ensure_pinecone_index(self):
+    def _ensure_pinecone_index(self) -> None:
         """Đảm bảo Index trên Pinecone đã tồn tại (768 dimensions)."""
         try:
             existing_indexes = [i.name for i in self.pc.list_indexes()]
@@ -281,58 +144,21 @@ class VectorDatabase:
     def _get_pinecone_store(self) -> PineconeVectorStore:
         return self._pinecone_store
 
-    async def _create_es_index_if_not_exists(self):
+    async def _create_es_index_if_not_exists(self) -> None:
         """Kiểm tra và tạo Index trong Elasticsearch với cấu hình tiếng Việt."""
         if self.es_client is None:
             return
 
         if not await self.es_client.indices.exists(index=ES_INDEX_NAME):
             logger.info("Creating ES index '%s' with Vietnamese analyzer...", ES_INDEX_NAME)
+            es_settings, es_mappings = build_es_index_body(synonym_list)
             await self.es_client.indices.create(
                 index=ES_INDEX_NAME,
-                settings={
-                    "analysis": {
-                        "filter": {
-                            "my_synonym_graph": {
-                                "type": "synonym_graph",
-                                "synonyms": synonym_list,
-                                "expand": True,
-                            }
-                        },
-                        "analyzer": {
-                            "vi_search_analyzer": {
-                                "tokenizer": "vi_tokenizer",
-                                "filter": ["lowercase", "my_synonym_graph"],
-                            },
-                            "vi_index_analyzer": {
-                                "tokenizer": "vi_tokenizer",
-                                "filter": ["lowercase"],
-                            },
-                        },
-                    }
-                },
-                mappings={
-                    "properties": {
-                        "doc_prefix": {"type": "keyword"},
-                        "text": {
-                            "type": "text",
-                            "analyzer": "vi_index_analyzer",
-                            "search_analyzer": "vi_search_analyzer",
-                        },
-                        "metadata": {
-                            "properties": {
-                                "course_name": {"type": "keyword"},
-                                "filename": {"type": "keyword"},
-                                "fileurl": {"type": "keyword"},
-                                "page": {"type": "integer"},
-                                "start_index": {"type": "integer"},
-                            }
-                        },
-                    }
-                },
+                settings=es_settings,
+                mappings=es_mappings,
             )
 
-    def _purge_pinecone_prefix_sync(self, doc_prefix: str):
+    def _purge_pinecone_prefix_sync(self, doc_prefix: str) -> None:
         prefix = f"{doc_prefix}#"
         for id_batch in self._pinecone_index.list(prefix=prefix):
             if id_batch:
@@ -344,7 +170,7 @@ class VectorDatabase:
         use_es: bool,
         filename: str = "",
         fileurl: str = "",
-    ):
+    ) -> None:
         """Xóa các chunk cũ của cùng tài liệu trước khi re-index để tránh dữ liệu mồ côi."""
         tasks = [asyncio.to_thread(self._purge_pinecone_prefix_sync, doc_prefix)]
         if use_es and self.es_client is not None:
@@ -381,9 +207,9 @@ class VectorDatabase:
         for res in results:
             if isinstance(res, Exception):
                 logger.warning("Failed to purge stale chunks for prefix %s: %s", doc_prefix, res)
-    
+
+    @staticmethod
     def _build_pinecone_search_kwargs(
-        self,
         k_search: int,
         metadata_filters: dict | None,
         strict_filter: bool,
@@ -400,15 +226,41 @@ class VectorDatabase:
         if pinecone_filter:
             search_kwargs["filter"] = pinecone_filter
         return search_kwargs
-    
+
+    @staticmethod
+    def _contextualize_chunks(
+        splits: list[Document],
+        *,
+        base_course: str,
+        base_filename: str,
+        doc_prefix: str,
+    ) -> list[str]:
+        chunk_ids: list[str] = []
+        for idx, split in enumerate(splits):
+            filename = split.metadata.get("filename", base_filename)
+            course_name = split.metadata.get("course_name", base_course)
+            page_num = split.metadata.get("page", 1)
+
+            header_ctx = f"[Tài liệu: {filename} | Trang {page_num}]"
+            if course_name:
+                header_ctx = f"[Môn: {course_name} | Tài liệu: {filename} | Trang {page_num}]"
+
+            if not split.page_content.startswith("[Môn:") and not split.page_content.startswith(
+                "[Tài liệu:"
+            ):
+                split.page_content = f"{header_ctx}\n{split.page_content}"
+
+            chunk_ids.append(f"{doc_prefix}#{idx}")
+        return chunk_ids
+
     async def start(self) -> None:
         """Khởi tạo sớm persistent Pinecone async session khi FastAPI start."""
         try:
             await self._ensure_pinecone_async_session()
         except Exception as e:
-            logger.warning("Failed to pre-warm Pinecone async store: %s", str(e))
+            logger.warning("Failed to pre-warm Pinecone async store: %s", e)
 
-    async def close(self):
+    async def close(self) -> None:
         """Đóng kết nối AsyncElasticsearch và PineconeVectorStore khi FastAPI shutdown."""
         if isinstance(self._pinecone_store, PineconeVectorStore):
             try:
@@ -424,7 +276,7 @@ class VectorDatabase:
                     if not self._pinecone_store._async_index_provided:
                         self._pinecone_store._async_index = None
             except Exception as e:
-                logger.warning("Error closing Pinecone async store: %s", str(e))
+                logger.warning("Error closing Pinecone async store: %s", e)
             finally:
                 self._pinecone_async_loop = None
 
@@ -432,8 +284,8 @@ class VectorDatabase:
             try:
                 await self.es_client.close()
             except Exception as e:
-                logger.warning("Error closing Elasticsearch client: %s", str(e))
-                
+                logger.warning("Error closing Elasticsearch client: %s", e)
+
     async def add_file_to_index(self, file_path: str, metadata: dict) -> bool:
         """
         Trích xuất nội dung từ file, chia chunk bảo toàn cấu trúc Bảng/Vision,
@@ -451,15 +303,7 @@ class VectorDatabase:
 
             # --- BƯỚC 2: CHIA CHUNK BẢO TOÀN BẢNG & MÔ TẢ HÌNH ẢNH ---
             text_splitter = RecursiveCharacterTextSplitter(
-                separators=[
-                    "\n\n[Nội dung phân tích từ Hình ảnh/Sơ đồ]\n",
-                    "\n\n[Bảng dữ liệu",
-                    "\n\n",
-                    "\n",
-                    ". ",
-                    " ",
-                    "",
-                ],
+                separators=_CHUNK_SEPARATORS,
                 chunk_size=1200,
                 chunk_overlap=200,
                 length_function=len,
@@ -476,23 +320,12 @@ class VectorDatabase:
             doc_prefix = str(
                 uuid.uuid5(uuid.NAMESPACE_DNS, f"{base_course}::{base_filename}::{base_fileurl}")
             )
-
-            chunk_ids = []
-            for idx, split in enumerate(splits):
-                filename = split.metadata.get("filename", base_filename)
-                course_name = split.metadata.get("course_name", base_course)
-                page_num = split.metadata.get("page", 1)
-
-                header_ctx = f"[Tài liệu: {filename} | Trang {page_num}]"
-                if course_name:
-                    header_ctx = f"[Môn: {course_name} | Tài liệu: {filename} | Trang {page_num}]"
-
-                if not split.page_content.startswith("[Môn:") and not split.page_content.startswith(
-                    "[Tài liệu:"
-                ):
-                    split.page_content = f"{header_ctx}\n{split.page_content}"
-
-                chunk_ids.append(f"{doc_prefix}#{idx}")
+            chunk_ids = self._contextualize_chunks(
+                splits,
+                base_course=base_course,
+                base_filename=base_filename,
+                doc_prefix=doc_prefix,
+            )
 
             logger.info("Split into %d contextualized chunks (prefix=%s).", len(splits), doc_prefix)
 
@@ -633,13 +466,12 @@ class VectorDatabase:
             max_scores = np.max(score_matrix, axis=0)
 
             # --- BƯỚC 4: SOFT COURSE BOOSTING (chỉ khi không strict_filter) ---
-            BONUS_SCORE = 0.15
             adjusted_scores = []
             for doc, score in zip(deduplicated_docs, max_scores):
                 final_score = float(score)
                 doc_course = doc.metadata.get("course_name")
                 if not strict_filter and target_course and doc_course == target_course:
-                    final_score = min(1.0, final_score + BONUS_SCORE)
+                    final_score = min(1.0, final_score + _SOFT_COURSE_BONUS_SCORE)
                 adjusted_scores.append(final_score)
 
             scored_docs = sorted(
@@ -662,13 +494,14 @@ class VectorDatabase:
                 "FINISH RERANKING (threshold=%.2f, total_retrieved=%d) for query: '%s'",
                 threshold,
                 len(final_docs),
-                query
+                query,
             )
             return final_docs
 
         except Exception as e:
             logger.exception("Có lỗi khi thực hiện search_with_rerank: %s", e)
             return []
+
 
 class VectorDatabaseSingleton:
     _instance: VectorDatabase | None = None

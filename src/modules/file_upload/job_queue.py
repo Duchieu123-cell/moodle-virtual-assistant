@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ class IngestionJobStore:
         return dict(row)
 
     @staticmethod
-    def _safe_remove_file(path: str) -> None:
+    def remove_staging_file(path: str) -> None:
         if path and os.path.exists(path):
             try:
                 os.remove(path)
@@ -143,7 +143,7 @@ class IngestionJobStore:
 
         for path in stale_paths:
             if path != temp_file_path:
-                self._safe_remove_file(path)
+                self.remove_staging_file(path)
 
         return self._row_to_dict(created) or {}
 
@@ -385,7 +385,7 @@ class IngestionWorker:
         if self._task is not None:
             try:
                 await asyncio.wait_for(self._task, timeout=10.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._task.cancel()
                 try:
                     await self._task
@@ -434,7 +434,7 @@ class IngestionWorker:
             ok = await self.processor_fn(temp_file_path, metadata)
             if ok:
                 self.store.mark_completed(job_id)
-                self.store._safe_remove_file(temp_file_path)
+                self.store.remove_staging_file(temp_file_path)
                 logger.info("Ingestion job %s completed successfully.", job_id)
             else:
                 new_status, cleanup = self.store.mark_retry_or_failed(
@@ -446,7 +446,7 @@ class IngestionWorker:
                     "Ingestion job %s returned False -> status=%s", job_id, new_status
                 )
                 if cleanup:
-                    self.store._safe_remove_file(temp_file_path)
+                    self.store.remove_staging_file(temp_file_path)
         except asyncio.CancelledError:
             # Nếu shutdown giữa chừng, trả lại queued để lần khởi động sau tiếp tục xử lý
             self.store.recover_interrupted_jobs()
@@ -460,7 +460,7 @@ class IngestionWorker:
             )
             logger.warning("Ingestion job %s transitioned to %s", job_id, new_status)
             if cleanup:
-                self.store._safe_remove_file(temp_file_path)
+                self.store.remove_staging_file(temp_file_path)
 
         return True
 
@@ -474,5 +474,5 @@ class IngestionWorker:
             self._wake_event.clear()
             try:
                 await asyncio.wait_for(self._wake_event.wait(), timeout=self.poll_interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue

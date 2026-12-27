@@ -1,20 +1,18 @@
-from langchain_core.output_parsers import StrOutputParser
-from src.modules.chat_bot.talk_bot.prompt import (
-    PROMPT_TALK,
-    PROMPT_TITLE_MAKING,
-)
-from langchain_groq import ChatGroq
-from src.core.config import settings
-from src.modules.chat_bot.schemas import (
-    format_chat_history,
-    ChatTurn,
-)
-from src.core.exception import InternalServerError
 import html
 import logging
 import re
 
-GROQ_API_KEY = settings.GROQ_API_KEY
+from langchain_core.output_parsers import StrOutputParser
+
+from src.core.config import settings
+from src.core.exception import InternalServerError
+from src.core.llm import get_groq_llm
+from src.modules.chat_bot.schemas import ChatTurn, format_chat_history
+from src.modules.chat_bot.talk_bot.prompt import (
+    PROMPT_TALK,
+    PROMPT_TITLE_MAKING,
+)
+
 TITLE_MAX_LENGTH = 80
 BOT_PREVIEW_MAX_CHARS = 500
 FALLBACK_TITLE_MAX_LENGTH = 50
@@ -58,17 +56,15 @@ class TalkService:
         try:
             chain = (
                 PROMPT_TALK
-                | ChatGroq(
-                    model_name="openai/gpt-oss-20b",
-                    temperature=0.7,
-                    groq_api_key=GROQ_API_KEY,
-                )
+                | get_groq_llm(settings.LLM_FAST_MODEL, temperature=0.7)
                 | StrOutputParser()
             )
-            response: str = await chain.ainvoke({
-                "chat_history": format_chat_history(chat_history),
-                "input": user_msg,
-            })
+            response: str = await chain.ainvoke(
+                {
+                    "chat_history": format_chat_history(chat_history),
+                    "input": user_msg,
+                }
+            )
         except Exception as e:
             logger.exception("Failed to generate talk response for user message: %s", user_msg)
             raise InternalServerError(
@@ -89,17 +85,15 @@ class TalkService:
         try:
             chain = (
                 PROMPT_TITLE_MAKING
-                | ChatGroq(
-                    model_name="openai/gpt-oss-20b",
-                    temperature=0,
-                    groq_api_key=GROQ_API_KEY,
-                )
+                | get_groq_llm(settings.LLM_FAST_MODEL, temperature=0)
                 | StrOutputParser()
             )
-            raw_title: str = await chain.ainvoke({
-                "first_user_msg": first_user_msg,
-                "first_bot_response": bot_preview,
-            })
+            raw_title: str = await chain.ainvoke(
+                {
+                    "first_user_msg": first_user_msg,
+                    "first_bot_response": bot_preview,
+                }
+            )
             cleaned_title = TalkService._clean_generated_title(raw_title)
             if cleaned_title:
                 logger.info("Finished generating title for new conversation: %s", cleaned_title)

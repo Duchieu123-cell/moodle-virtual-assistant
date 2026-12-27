@@ -1,6 +1,5 @@
 from langchain_core.prompts import PromptTemplate
 
-
 PROMPT_TALK =  PromptTemplate.from_template("""
 You are an AI chatbot integrated into a Learning Management System (LMS) designed to assist users with their learning experience.
 

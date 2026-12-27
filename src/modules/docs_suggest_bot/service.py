@@ -7,10 +7,11 @@ import time
 from typing import Any, Literal
 
 from langchain_core.output_parsers import StrOutputParser
-from langchain_groq import ChatGroq
 
 from src.core.config import settings
 from src.core.exception import InternalServerError
+from src.core.llm import get_groq_llm
+from src.core.text_utils import safe_float, safe_int, strip_markdown_code_fence
 from src.modules.docs_suggest_bot.prompt import (
     PROMPT_BATCH_TRANSLATE_QUERIES,
     PROMPT_DOCS_SUGGEST_FOR_LOW_GRADE_QUIZ,
@@ -29,12 +30,12 @@ from src.modules.vector_database.vector_db import VectorDatabaseSingleton
 
 logger = logging.getLogger(__name__)
 
-_CODE_FENCE_RE = re.compile(r"^\s*```(?:html|HTML)?\s*\n?([\s\S]*?)\n?```\s*$")
+ExtractedDocInfo = tuple[str, str, int, int, float, str]
+QueryKey = tuple[str, str]
+QuizLLMTask = tuple[int, Quiz, str, str, list[FileInfoItem]]
 
 
 class DocsSuggestService:
-    MODEL_NAME = "openai/gpt-oss-120b"
-    TRANSLATE_MODEL_NAME = "openai/gpt-oss-20b"
     BILINGUAL_SEARCH_MODE: Literal["fallback", "always"] = "fallback"
     MAX_BILINGUAL_FALLBACK_QUERIES = 25
     SEARCH_K_RETURN = 1
@@ -61,26 +62,18 @@ class DocsSuggestService:
         return cls.vector_db
 
     @classmethod
-    def _get_llm(cls) -> ChatGroq:
-        """Tái sử dụng instance ChatGroq thay vì khởi tạo mới trên mỗi quiz."""
-        if cls._llm is None:
-            cls._llm = ChatGroq(
-                model_name=cls.MODEL_NAME,
-                temperature=0,
-                groq_api_key=settings.GROQ_API_KEY,
-            )
-        return cls._llm
+    def _get_llm(cls):
+        """Tái sử dụng instance ChatGroq tập trung (vẫn hỗ trợ inject `_llm` khi test)."""
+        if cls._llm is not None:
+            return cls._llm
+        return get_groq_llm(settings.LLM_STRONG_MODEL, temperature=0)
 
     @classmethod
-    def _get_translate_llm(cls) -> ChatGroq:
-        """Tái sử dụng instance ChatGroq nhẹ (gpt-oss-20b) cho bước dịch batch song ngữ."""
-        if cls._translate_llm is None:
-            cls._translate_llm = ChatGroq(
-                model_name=cls.TRANSLATE_MODEL_NAME,
-                temperature=0,
-                groq_api_key=settings.GROQ_API_KEY,
-            )
-        return cls._translate_llm
+    def _get_translate_llm(cls):
+        """Tái sử dụng instance ChatGroq nhẹ cho bước dịch batch song ngữ."""
+        if cls._translate_llm is not None:
+            return cls._translate_llm
+        return get_groq_llm(settings.LLM_FAST_MODEL, temperature=0)
 
     @classmethod
     async def _translate_queries_batch(cls, queries: list[str]) -> dict[str, str]:
@@ -157,7 +150,7 @@ class DocsSuggestService:
         return f"{q_text[:q_budget].rstrip()} {answers_text[:ans_budget].rstrip()}".strip()
 
     @staticmethod
-    def _extract_doc_info(doc: Any) -> tuple[str, str, int, int, float, str] | None:
+    def _extract_doc_info(doc: Any) -> ExtractedDocInfo | None:
         """Trích xuất metadata an toàn, bỏ qua chunk thiếu trường bắt buộc thay vì crash TypeError."""
         metadata = getattr(doc, "metadata", None) or {}
         filename = str(metadata.get("filename") or "").strip()
@@ -182,18 +175,8 @@ class DocsSuggestService:
             )
             return None
 
-        raw_start = metadata.get("start_index")
-        try:
-            start_index = int(raw_start) if raw_start is not None else 0
-        except (TypeError, ValueError):
-            start_index = 0
-
-        raw_score = metadata.get("rerank_score")
-        try:
-            score = float(raw_score) if raw_score is not None else 0.0
-        except (TypeError, ValueError):
-            score = 0.0
-
+        start_index = safe_int(metadata.get("start_index"), default=0)
+        score = safe_float(metadata.get("rerank_score"), default=0.0)
         content = str(getattr(doc, "page_content", "") or "").strip()
         return filename, fileurl, page, start_index, score, content
 
@@ -228,11 +211,7 @@ class DocsSuggestService:
     @staticmethod
     def _clean_llm_html(raw_text: str) -> str:
         """Loại bỏ markdown code fence nếu LLM lỡ sinh ra và chuẩn hóa khoảng trắng."""
-        cleaned = (raw_text or "").strip()
-        match = _CODE_FENCE_RE.match(cleaned)
-        if match:
-            cleaned = match.group(1).strip()
-        return cleaned
+        return strip_markdown_code_fence(raw_text)
 
     @classmethod
     def _build_compact_docs_json(cls, chunk_map: dict[tuple[str, int, int], dict[str, Any]]) -> str:
@@ -284,57 +263,14 @@ class DocsSuggestService:
         return json.dumps(compact_list, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
-    async def get_docs_suggestion(cls, quiz: Quiz, question_answers: str, docs_json: str) -> str:
-        try:
-            llm = cls._get_llm()
-            if quiz.type == "lowscore":
-                chain = PROMPT_DOCS_SUGGEST_FOR_LOW_GRADE_QUIZ | llm | StrOutputParser()
-                raw_response = await chain.ainvoke(
-                    {
-                        "quiz_name": quiz.quiz_name,
-                        "score_summary": cls._format_score_summary(quiz.grade, quiz.sumgrade),
-                        "question_answers": question_answers,
-                        "docs_json": docs_json,
-                    }
-                )
-            else:
-                chain = PROMPT_DOCS_SUGGEST_FOR_QUIZ | llm | StrOutputParser()
-                raw_response = await chain.ainvoke(
-                    {
-                        "quiz_name": quiz.quiz_name,
-                        "question_answers": question_answers,
-                        "docs_json": docs_json,
-                    }
-                )
-
-            cleaned = cls._clean_llm_html(raw_response)
-            if not cleaned:
-                raise ValueError("LLM returned empty suggestion content")
-            return cleaned
-        except Exception as e:
-            logger.error(
-                "Failed to get document suggestions for quiz_id=%s: %s",
-                quiz.quiz_id,
-                str(e),
-            )
-            raise InternalServerError(
-                message="Failed to get document suggestions",
-                type="docs_suggest_error",
-            ) from e
-
-    @classmethod
-    async def check_docs(cls, request: Quizzes) -> DocsSuggestResponse:
-        if not request.quizzes_data:
-            return DocsSuggestResponse(docs_data=[])
-
-        started_at = time.perf_counter()
-        vector_db = cls._get_vector_db()
-
-        # 1. Chuẩn hóa & gom các cặp (course_name, query) duy nhất trên toàn batch
-        unique_queries: dict[tuple[str, str], None] = {}
+    def _collect_unique_queries(
+        cls, quizzes_data: list[Quiz]
+    ) -> tuple[dict[QueryKey, None], list[list[tuple[Question, str]]]]:
+        """Pha 1: Chuẩn hóa và khử trùng lặp mọi cặp (course_name, query) trên toàn batch."""
+        unique_queries: dict[QueryKey, None] = {}
         quiz_question_queries: list[list[tuple[Question, str]]] = []
 
-        for quiz in request.quizzes_data:
+        for quiz in quizzes_data:
             pairs: list[tuple[Question, str]] = []
             for question in quiz.questions:
                 query = cls._build_question_query(question)
@@ -344,11 +280,21 @@ class DocsSuggestService:
                 unique_queries[(quiz.course_name, query)] = None
             quiz_question_queries.append(pairs)
 
-        # 2. Chạy Hybrid Search + Rerank song song có giới hạn Semaphore
-        search_semaphore = asyncio.Semaphore(cls.MAX_SEARCH_CONCURRENCY)
+        return unique_queries, quiz_question_queries
 
-        async def _search_one(course_name: str, query: str) -> tuple[tuple[str, str], list[Any]]:
-            async with search_semaphore:
+    @classmethod
+    async def _search_query_keys(
+        cls,
+        vector_db: Any,
+        query_keys: list[QueryKey],
+        semaphore: asyncio.Semaphore,
+    ) -> dict[QueryKey, list[ExtractedDocInfo]]:
+        """Chạy Hybrid Search + Rerank song song theo Semaphore cho danh sách khóa truy vấn."""
+        if not query_keys:
+            return {}
+
+        async def _search_one(course_name: str, query: str) -> tuple[QueryKey, list[Any]]:
+            async with semaphore:
                 try:
                     docs = await vector_db.search_with_rerank(
                         query=query,
@@ -368,90 +314,91 @@ class DocsSuggestService:
                     )
                     return (course_name, query), []
 
-        search_results_list = await asyncio.gather(
-            *(_search_one(course_name, query) for course_name, query in unique_queries.keys())
+        raw_results = await asyncio.gather(
+            *(_search_one(course_name, query) for course_name, query in query_keys)
         )
-        valid_search_cache: dict[tuple[str, str], list[tuple[str, str, int, int, float, str]]] = {}
-        for key, raw_docs in search_results_list:
-            extracted_list = []
-            for doc in raw_docs:
-                extracted = cls._extract_doc_info(doc)
-                if extracted is not None:
-                    extracted_list.append(extracted)
-            valid_search_cache[key] = extracted_list
-
-        # 2b. Pass 2 — Fallback song ngữ có điều kiện (VI <-> EN) chỉ bằng 1 lần dịch batch
-        bilingual_translated = 0
-        bilingual_hits = 0
-        if cls.BILINGUAL_SEARCH_MODE == "always":
-            bilingual_candidate_keys = list(unique_queries.keys())[
-                : cls.MAX_BILINGUAL_FALLBACK_QUERIES
+        parsed: dict[QueryKey, list[ExtractedDocInfo]] = {}
+        for key, raw_docs in raw_results:
+            parsed[key] = [
+                extracted
+                for doc in raw_docs
+                if (extracted := cls._extract_doc_info(doc)) is not None
             ]
+        return parsed
+
+    @classmethod
+    async def _apply_bilingual_fallback(
+        cls,
+        vector_db: Any,
+        unique_queries: dict[QueryKey, None],
+        search_cache: dict[QueryKey, list[ExtractedDocInfo]],
+        semaphore: asyncio.Semaphore,
+    ) -> tuple[int, int]:
+        """Pha 2b: Dịch batch song ngữ (VI <-> EN) và truy vấn Pass 2 có điều kiện."""
+        if cls.BILINGUAL_SEARCH_MODE == "always":
+            candidate_keys = list(unique_queries.keys())[: cls.MAX_BILINGUAL_FALLBACK_QUERIES]
         else:
-            bilingual_candidate_keys = [
-                key for key in unique_queries.keys() if not valid_search_cache.get(key)
+            candidate_keys = [
+                key for key in unique_queries.keys() if not search_cache.get(key)
             ][: cls.MAX_BILINGUAL_FALLBACK_QUERIES]
 
-        queries_to_translate = list(
-            dict.fromkeys(query for _, query in bilingual_candidate_keys)
-        )
-        if queries_to_translate:
-            translation_map = await cls._translate_queries_batch(queries_to_translate)
-            bilingual_translated = len(translation_map)
+        queries_to_translate = list(dict.fromkeys(query for _, query in candidate_keys))
+        if not queries_to_translate:
+            return 0, 0
 
-            pass2_keys_to_search: dict[tuple[str, str], None] = {}
-            orig_to_translated_key: dict[tuple[str, str], tuple[str, str]] = {}
+        translation_map = await cls._translate_queries_batch(queries_to_translate)
+        pass2_keys_to_search: dict[QueryKey, None] = {}
+        orig_to_translated: dict[QueryKey, QueryKey] = {}
 
-            for course_name, orig_query in bilingual_candidate_keys:
-                translated_query = translation_map.get(orig_query)
-                if not translated_query:
-                    continue
-                translated_key = (course_name, translated_query)
-                orig_to_translated_key[(course_name, orig_query)] = translated_key
-                if translated_key not in valid_search_cache:
-                    pass2_keys_to_search[translated_key] = None
+        for course_name, orig_query in candidate_keys:
+            translated_query = translation_map.get(orig_query)
+            if not translated_query:
+                continue
+            translated_key = (course_name, translated_query)
+            orig_to_translated[(course_name, orig_query)] = translated_key
+            if translated_key not in search_cache:
+                pass2_keys_to_search[translated_key] = None
 
-            if pass2_keys_to_search:
-                pass2_results = await asyncio.gather(
-                    *(
-                        _search_one(course_name, t_query)
-                        for course_name, t_query in pass2_keys_to_search.keys()
-                    )
-                )
-                for t_key, raw_docs in pass2_results:
-                    extracted_list = []
-                    for doc in raw_docs:
-                        extracted = cls._extract_doc_info(doc)
-                        if extracted is not None:
-                            extracted_list.append(extracted)
-                    valid_search_cache[t_key] = extracted_list
+        if pass2_keys_to_search:
+            pass2_results = await cls._search_query_keys(
+                vector_db, list(pass2_keys_to_search.keys()), semaphore
+            )
+            search_cache.update(pass2_results)
 
-            for orig_key, translated_key in orig_to_translated_key.items():
-                pass2_docs = valid_search_cache.get(translated_key, [])
-                if not pass2_docs:
-                    continue
-                pass1_docs = valid_search_cache.get(orig_key, [])
-                if not pass1_docs:
-                    valid_search_cache[orig_key] = pass2_docs
-                    bilingual_hits += 1
-                elif cls.BILINGUAL_SEARCH_MODE == "always":
-                    # Chế độ always: gộp kết quả 2 ngôn ngữ, ưu tiên chunk điểm cao hơn
-                    merged_by_chunk: dict[tuple[str, int, int], tuple[str, str, int, int, float, str]] = {}
-                    for item in (*pass1_docs, *pass2_docs):
-                        c_key = (item[0], item[2], item[3])
-                        prev = merged_by_chunk.get(c_key)
-                        if prev is None or item[4] > prev[4]:
-                            merged_by_chunk[c_key] = item
-                    ranked = sorted(merged_by_chunk.values(), key=lambda x: -x[4])
-                    valid_search_cache[orig_key] = ranked[: cls.SEARCH_K_RETURN]
-                    bilingual_hits += 1
+        bilingual_hits = 0
+        for orig_key, translated_key in orig_to_translated.items():
+            pass2_docs = search_cache.get(translated_key, [])
+            if not pass2_docs:
+                continue
+            pass1_docs = search_cache.get(orig_key, [])
+            if not pass1_docs:
+                search_cache[orig_key] = pass2_docs
+                bilingual_hits += 1
+            elif cls.BILINGUAL_SEARCH_MODE == "always":
+                merged_by_chunk: dict[tuple[str, int, int], ExtractedDocInfo] = {}
+                for item in (*pass1_docs, *pass2_docs):
+                    c_key = (item[0], item[2], item[3])
+                    prev = merged_by_chunk.get(c_key)
+                    if prev is None or item[4] > prev[4]:
+                        merged_by_chunk[c_key] = item
+                ranked = sorted(merged_by_chunk.values(), key=lambda x: -x[4])
+                search_cache[orig_key] = ranked[: cls.SEARCH_K_RETURN]
+                bilingual_hits += 1
 
-        # 3. Tổng hợp tài liệu theo từng quiz & chuẩn bị gọi LLM song song (nếu có tài liệu)
-        llm_semaphore = asyncio.Semaphore(cls.MAX_LLM_CONCURRENCY)
-        results_by_index: list[QuizDocSuggestion | None] = [None] * len(request.quizzes_data)
-        llm_tasks: list[tuple[int, Quiz, str, str, list[FileInfoItem]]] = []
+        return len(translation_map), bilingual_hits
 
-        for idx, (quiz, question_pairs) in enumerate(zip(request.quizzes_data, quiz_question_queries)):
+    @classmethod
+    def _prepare_quiz_llm_payloads(
+        cls,
+        quizzes_data: list[Quiz],
+        quiz_question_queries: list[list[tuple[Question, str]]],
+        search_cache: dict[QueryKey, list[ExtractedDocInfo]],
+    ) -> tuple[list[QuizDocSuggestion | None], list[QuizLLMTask]]:
+        """Pha 3: Tổng hợp fileinfos/chunk_map theo từng quiz và tách quiz rỗng khỏi batch LLM."""
+        results_by_index: list[QuizDocSuggestion | None] = [None] * len(quizzes_data)
+        llm_tasks: list[QuizLLMTask] = []
+
+        for idx, (quiz, question_pairs) in enumerate(zip(quizzes_data, quiz_question_queries)):
             seen_fileinfos: set[tuple[str, str, int]] = set()
             fileinfos_for_return: list[FileInfoItem] = []
             chunk_map: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -460,7 +407,7 @@ class DocsSuggestService:
             matched_question_count = 0
 
             for question, query in question_pairs:
-                valid_docs_for_q = valid_search_cache.get((quiz.course_name, query), [])
+                valid_docs_for_q = search_cache.get((quiz.course_name, query), [])
                 if not valid_docs_for_q:
                     logger.debug(
                         "No documents matched for quiz_id=%s question=%r",
@@ -484,11 +431,7 @@ class DocsSuggestService:
                     if fileinfo_key not in seen_fileinfos:
                         seen_fileinfos.add(fileinfo_key)
                         fileinfos_for_return.append(
-                            FileInfoItem(
-                                filename=filename,
-                                fileurl=fileurl,
-                                pagenumber=page,
-                            )
+                            FileInfoItem(filename=filename, fileurl=fileurl, pagenumber=page)
                         )
 
                     chunk_key = (filename, page, start_index)
@@ -533,39 +476,102 @@ class DocsSuggestService:
             )
             llm_tasks.append((idx, quiz, question_answers, docs_json, fileinfos_for_return))
 
-        # 4. Gọi LLM song song có cô lập lỗi từng quiz
-        llm_failed = 0
-        if llm_tasks:
-            async def _run_llm_for_quiz(
-                idx: int,
-                quiz: Quiz,
-                question_answers: str,
-                docs_json: str,
-                fileinfos: list[FileInfoItem],
-            ) -> tuple[int, QuizDocSuggestion | None]:
-                async with llm_semaphore:
-                    try:
-                        content = await cls.get_docs_suggestion(quiz, question_answers, docs_json)
-                        return idx, QuizDocSuggestion(
-                            quiz_id=quiz.quiz_id,
-                            content=content,
-                            fileinfos=fileinfos,
-                        )
-                    except Exception:
-                        # Đã log lỗi trong get_docs_suggestion; bỏ qua quiz này để Moodle giữ '...' tự thử lại sau
-                        return idx, None
+        return results_by_index, llm_tasks
 
-            llm_outcomes = await asyncio.gather(
-                *(
-                    _run_llm_for_quiz(idx, quiz, qa, docs_json, fileinfos)
-                    for idx, quiz, qa, docs_json, fileinfos in llm_tasks
+    @classmethod
+    async def _execute_llm_suggestions(
+        cls,
+        results_by_index: list[QuizDocSuggestion | None],
+        llm_tasks: list[QuizLLMTask],
+    ) -> int:
+        """Pha 4: Chạy LLM sinh nội dung gợi ý song song có giới hạn concurrency và cô lập lỗi từng quiz."""
+        if not llm_tasks:
+            return 0
+
+        llm_semaphore = asyncio.Semaphore(cls.MAX_LLM_CONCURRENCY)
+
+        async def _run_llm_for_quiz(task: QuizLLMTask) -> tuple[int, QuizDocSuggestion | None]:
+            idx, quiz, question_answers, docs_json, fileinfos = task
+            async with llm_semaphore:
+                try:
+                    content = await cls.get_docs_suggestion(quiz, question_answers, docs_json)
+                    return idx, QuizDocSuggestion(
+                        quiz_id=quiz.quiz_id,
+                        content=content,
+                        fileinfos=fileinfos,
+                    )
+                except Exception:
+                    # Đã log lỗi trong get_docs_suggestion; bỏ qua quiz này để Moodle giữ '...' tự thử lại sau
+                    return idx, None
+
+        llm_outcomes = await asyncio.gather(*(_run_llm_for_quiz(task) for task in llm_tasks))
+        llm_failed = 0
+        for idx, suggestion in llm_outcomes:
+            if suggestion is None:
+                llm_failed += 1
+            else:
+                results_by_index[idx] = suggestion
+        return llm_failed
+
+    @classmethod
+    async def get_docs_suggestion(cls, quiz: Quiz, question_answers: str, docs_json: str) -> str:
+        try:
+            llm = cls._get_llm()
+            if quiz.type == "lowscore":
+                chain = PROMPT_DOCS_SUGGEST_FOR_LOW_GRADE_QUIZ | llm | StrOutputParser()
+                raw_response = await chain.ainvoke(
+                    {
+                        "quiz_name": quiz.quiz_name,
+                        "score_summary": cls._format_score_summary(quiz.grade, quiz.sumgrade),
+                        "question_answers": question_answers,
+                        "docs_json": docs_json,
+                    }
                 )
+            else:
+                chain = PROMPT_DOCS_SUGGEST_FOR_QUIZ | llm | StrOutputParser()
+                raw_response = await chain.ainvoke(
+                    {
+                        "quiz_name": quiz.quiz_name,
+                        "question_answers": question_answers,
+                        "docs_json": docs_json,
+                    }
+                )
+
+            cleaned = cls._clean_llm_html(raw_response)
+            if not cleaned:
+                raise ValueError("LLM returned empty suggestion content")
+            return cleaned
+        except Exception as e:
+            logger.error(
+                "Failed to get document suggestions for quiz_id=%s: %s",
+                quiz.quiz_id,
+                e,
             )
-            for idx, suggestion in llm_outcomes:
-                if suggestion is None:
-                    llm_failed += 1
-                else:
-                    results_by_index[idx] = suggestion
+            raise InternalServerError(
+                message="Failed to get document suggestions",
+                type="docs_suggest_error",
+            ) from e
+
+    @classmethod
+    async def check_docs(cls, request: Quizzes) -> DocsSuggestResponse:
+        if not request.quizzes_data:
+            return DocsSuggestResponse(docs_data=[])
+
+        started_at = time.perf_counter()
+        vector_db = cls._get_vector_db()
+        search_semaphore = asyncio.Semaphore(cls.MAX_SEARCH_CONCURRENCY)
+
+        unique_queries, quiz_question_queries = cls._collect_unique_queries(request.quizzes_data)
+        search_cache = await cls._search_query_keys(
+            vector_db, list(unique_queries.keys()), search_semaphore
+        )
+        bilingual_translated, bilingual_hits = await cls._apply_bilingual_fallback(
+            vector_db, unique_queries, search_cache, search_semaphore
+        )
+        results_by_index, llm_tasks = cls._prepare_quiz_llm_payloads(
+            request.quizzes_data, quiz_question_queries, search_cache
+        )
+        llm_failed = await cls._execute_llm_suggestions(results_by_index, llm_tasks)
 
         docs_data = [item for item in results_by_index if item is not None]
 

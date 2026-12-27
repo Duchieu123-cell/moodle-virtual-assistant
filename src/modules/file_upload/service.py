@@ -1,9 +1,15 @@
 import logging
 import os
-import uuid
+
 from fastapi import UploadFile
 
-from src.core.exception import UnprocessableContentError
+from src.core.exception import NotFoundError
+from src.modules.file_processor.upload_utils import (
+    build_staging_path,
+    read_validated_pdf_bytes,
+    resolve_pdf_mimetype,
+    write_bytes_async,
+)
 from src.modules.file_upload.job_queue import (
     DEFAULT_DB_PATH,
     IngestionJobStore,
@@ -18,19 +24,6 @@ MAX_INGEST_BYTES = 25 * 1024 * 1024  # 25MB
 
 
 class FileUploadService:
-
-    @staticmethod
-    def _resolve_mimetype(filename: str, raw_mimetype: str | None) -> str:
-        raw = (raw_mimetype or "").split(";", 1)[0].strip().lower()
-        if raw == "application/pdf":
-            return "application/pdf"
-        if filename.lower().endswith(".pdf") and raw in (
-            "",
-            "application/octet-stream",
-            "application/x-pdf",
-        ):
-            return "application/pdf"
-        return raw
 
     @staticmethod
     async def process_staged_file(temp_file_path: str, metadata: dict) -> bool:
@@ -52,7 +45,7 @@ class FileUploadService:
         trước khi background chạy), rồi đẩy job vào SQLite durable queue.
         """
         safe_filename = os.path.basename(file.filename or "") or "uploaded.pdf"
-        resolved_mime = FileUploadService._resolve_mimetype(
+        resolved_mime = resolve_pdf_mimetype(
             safe_filename, mimetype or getattr(file, "content_type", None)
         )
 
@@ -69,22 +62,16 @@ class FileUploadService:
                 "job_id": None,
             }
 
-        file_bytes = await file.read()
-        if not file_bytes:
-            raise UnprocessableContentError(
-                message="Uploaded PDF file is empty (0 bytes).",
-                type="file_upload_error",
-            )
-        if len(file_bytes) > MAX_INGEST_BYTES:
-            raise UnprocessableContentError(
-                message="Uploaded PDF exceeds maximum allowed size (25MB).",
-                type="file_upload_error",
-            )
+        file_bytes = await read_validated_pdf_bytes(
+            file,
+            max_bytes=MAX_INGEST_BYTES,
+            error_type="file_upload_error",
+            empty_message="Uploaded PDF file is empty (0 bytes).",
+            oversized_message="Uploaded PDF exceeds maximum allowed size (25MB).",
+        )
 
-        os.makedirs(staging_dir, exist_ok=True)
-        temp_file_path = os.path.join(staging_dir, f"{uuid.uuid4()}_{safe_filename}")
-        with open(temp_file_path, "wb") as buffer:
-            buffer.write(file_bytes)
+        temp_file_path = build_staging_path(staging_dir, safe_filename)
+        await write_bytes_async(temp_file_path, file_bytes)
 
         active_worker = worker or IngestionWorkerSingleton.get()
         job = active_worker.enqueue(
@@ -106,6 +93,21 @@ class FileUploadService:
             "message": "File received and queued for background processing",
             "job_id": job["job_id"],
         }
+
+    @staticmethod
+    def get_job(job_id: str) -> dict:
+        job = IngestionWorkerSingleton.get().store.get_job(job_id)
+        if job is None:
+            raise NotFoundError(
+                message=f"Ingestion job '{job_id}' not found",
+                type="ingest_job_not_found",
+            )
+        return job
+
+    @staticmethod
+    def list_jobs(limit: int = 20, status: str | None = None) -> dict:
+        jobs = IngestionWorkerSingleton.get().store.list_jobs(limit=limit, status=status)
+        return {"jobs": jobs, "count": len(jobs)}
 
 
 class IngestionWorkerSingleton:

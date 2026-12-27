@@ -1,13 +1,15 @@
-from src.modules.vision_processor.service import VisionProcessService
-from langchain_core.documents import Document
-from collections import Counter
-from PIL import Image
 import asyncio
-import unicodedata
-import pymupdf
 import io
-import re
 import logging
+import re
+import unicodedata
+from collections import Counter
+
+import pymupdf
+from langchain_core.documents import Document
+from PIL import Image
+
+from src.modules.vision_processor.service import VisionProcessService
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +29,7 @@ GARBAGE_PAGE_TITLES = [
 ]
 
 
-class FileProcessService():
+class FileProcessService:
 
     @staticmethod
     def _find_repetitive_headers_footers(pdf_document: pymupdf.Document) -> set:

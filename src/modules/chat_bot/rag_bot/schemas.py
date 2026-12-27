@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 
+
 class Doc(BaseModel):
     """Document ID for selection."""
     id: int

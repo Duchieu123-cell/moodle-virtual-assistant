@@ -1,6 +1,8 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, computed_field
+
+from src.modules.analyze_bot.course_classifier import infer_course_type
 
 
 class Info(BaseModel):
@@ -42,8 +44,6 @@ class AnalyzeStudentRequest(BaseModel):
 
     @computed_field
     def course_type(self) -> str:
-        from src.modules.analyze_bot.analytics import infer_course_type
-
         activity_names = [q.name for q in self.quizzes] + [a.name for a in self.assignments]
         return infer_course_type(self.course_name, activity_names)
 
@@ -177,3 +177,19 @@ class StudentInsightLLM(BaseModel):
         ...,
         description="Phân tích chi tiết và 3-4 đề xuất cá nhân hóa bằng tiếng Việt dạng HTML (<p>, <h6>, <ul>, <li>, <strong>; KHÔNG dùng thẻ <img>)",
     )
+
+
+class AnalyzeCourseResponse(BaseModel):
+    response: str
+    kpis: CourseKPIs
+    bottlenecks: list[BottleneckActivity] = Field(default_factory=list)
+    risk_students: list[RiskStudentOutput] = Field(default_factory=list)
+    recommended_docs: list[RecommendedDoc] = Field(default_factory=list)
+    trend_history: list[CourseSnapshotPoint] = Field(default_factory=list)
+
+
+class AnalyzeStudentResponse(BaseModel):
+    response: str
+    risk_profile: dict[str, Any]
+    recommended_docs: list[RecommendedDoc] = Field(default_factory=list)
+    trend_history: list[StudentSnapshotPoint] = Field(default_factory=list)

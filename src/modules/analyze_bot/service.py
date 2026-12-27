@@ -2,10 +2,10 @@ import asyncio
 import json
 import logging
 
-from langchain_groq import ChatGroq
-
 from src.core.config import settings
-from src.core.exception import InternalServerError
+from src.core.exception import AppException, InternalServerError
+from src.core.llm import get_groq_llm
+from src.core.text_utils import safe_int
 from src.modules.analyze_bot.analytics import (
     build_student_feature_vector,
     compute_course_kpis,
@@ -17,7 +17,10 @@ from src.modules.analyze_bot.prompt import (
     PROMPT_ANALYZE_COURSE_PROGRESS,
     PROMPT_ANALYZE_STUDENT_PROGRESS,
 )
-from src.modules.analyze_bot.risk_model.predictor import RiskPredictorSingleton
+from src.modules.analyze_bot.risk_model.predictor import (
+    RiskPredictor,
+    RiskPredictorSingleton,
+)
 from src.modules.analyze_bot.schemas import (
     AnalyzeCourseRequest,
     AnalyzeStudentRequest,
@@ -32,6 +35,52 @@ logger = logging.getLogger(__name__)
 
 
 class AnalyzeService:
+    @staticmethod
+    def _score_student_risk(
+        predictor: RiskPredictor,
+        *,
+        grade_percent: float | None,
+        completion_percent: float,
+        completion_tracking_enabled: bool,
+        days_inactive: int,
+        never_accessed: bool,
+        missed_count: int,
+        late_count: int,
+        total_activities: int,
+        class_mean_percent: float,
+        trend_slope: float,
+    ) -> dict:
+        """Dựng vector 8 đặc trưng chuẩn hóa và dự báo điểm rủi ro kèm giải thích."""
+        features = build_student_feature_vector(
+            grade_percent=grade_percent,
+            completion_percent=completion_percent,
+            days_inactive=days_inactive,
+            never_accessed=never_accessed,
+            missed_count=missed_count,
+            late_count=late_count,
+            total_activities=total_activities,
+            class_mean_percent=class_mean_percent,
+            trend_slope=trend_slope,
+        )
+        peer_diff = (
+            round(grade_percent - class_mean_percent, 2)
+            if grade_percent is not None
+            else -25.0
+        )
+        return predictor.predict(
+            features,
+            grade_percent=grade_percent,
+            completion_percent=completion_percent,
+            completion_tracking_enabled=completion_tracking_enabled,
+            days_inactive=days_inactive,
+            never_accessed=never_accessed,
+            missed_count=missed_count,
+            late_count=late_count,
+            total_activities=total_activities,
+            trend_slope=trend_slope,
+            peer_diff=peer_diff,
+        )
+
     @staticmethod
     async def _lookup_recommended_docs(
         course_name: str, topics: list[str], max_docs: int = 4
@@ -78,11 +127,7 @@ class AnalyzeService:
             for doc in res:
                 filename = str(doc.metadata.get("filename") or "").strip()
                 fileurl = str(doc.metadata.get("fileurl") or "").strip()
-                raw_page = doc.metadata.get("page")
-                try:
-                    page = int(raw_page) if raw_page is not None else 1
-                except (TypeError, ValueError):
-                    page = 1
+                page = safe_int(doc.metadata.get("page"), default=1)
                 if not filename or (filename, page) in seen_pages:
                     continue
                 seen_pages.add((filename, page))
@@ -129,28 +174,30 @@ class AnalyzeService:
             f"<ul>{reasons_li}</ul>"
         )
 
-    @staticmethod
-    async def analyze_course(input: AnalyzeCourseRequest) -> dict:
+    @classmethod
+    async def analyze_course(cls, request: AnalyzeCourseRequest) -> dict:
         try:
             predictor = RiskPredictorSingleton.get()
-            graded = [s.grade_percent for s in input.students if s.grade_percent is not None]
+            graded = [s.grade_percent for s in request.students if s.grade_percent is not None]
             class_mean = (
                 sum(graded) / len(graded)
                 if graded
                 else (
-                    input.statistics.good_percent * 85
-                    + input.statistics.average_percent * 60
-                    + input.statistics.poor_percent * 25
+                    request.statistics.good_percent * 85
+                    + request.statistics.average_percent * 60
+                    + request.statistics.poor_percent * 25
                 )
                 / 100.0
             )
 
             risk_students: list[RiskStudentOutput] = []
-            for s in input.students:
+            for s in request.students:
                 trend_slope = compute_score_trend_slope(s.recent_grade_points)
-                features = build_student_feature_vector(
+                pred = cls._score_student_risk(
+                    predictor,
                     grade_percent=s.grade_percent,
                     completion_percent=s.completion_percent,
+                    completion_tracking_enabled=request.completion_tracking_enabled,
                     days_inactive=s.days_inactive,
                     never_accessed=s.never_accessed,
                     missed_count=s.missed_count,
@@ -158,19 +205,6 @@ class AnalyzeService:
                     total_activities=s.total_activities,
                     class_mean_percent=class_mean,
                     trend_slope=trend_slope,
-                )
-                pred = predictor.predict(
-                    features,
-                    grade_percent=s.grade_percent,
-                    completion_percent=s.completion_percent,
-                    completion_tracking_enabled=input.completion_tracking_enabled,
-                    days_inactive=s.days_inactive,
-                    never_accessed=s.never_accessed,
-                    missed_count=s.missed_count,
-                    late_count=s.late_count,
-                    total_activities=s.total_activities,
-                    trend_slope=trend_slope,
-                    peer_diff=(s.grade_percent - class_mean) if s.grade_percent is not None else -25.0,
                 )
                 risk_delta = (
                     pred["risk_score"] - s.previous_risk_score
@@ -193,30 +227,31 @@ class AnalyzeService:
                     )
                 )
 
-            risk_students.sort(key=lambda r: (-r.risk_score, r.grade_percent if r.grade_percent is not None else -1.0))
+            risk_students.sort(
+                key=lambda r: (-r.risk_score, r.grade_percent if r.grade_percent is not None else -1.0)
+            )
             high_risk_count = sum(1 for r in risk_students if r.risk_tier == "high")
 
             kpis = compute_course_kpis(
-                input.students,
-                input.statistics,
-                previous_snapshot=input.previous_snapshot,
+                request.students,
+                request.statistics,
+                previous_snapshot=request.previous_snapshot,
                 high_risk_count=high_risk_count,
             )
-            bottlenecks = rank_bottlenecks(input.activities, top_k=3)
+            bottlenecks = rank_bottlenecks(request.activities, top_k=3)
             course_type = infer_course_type(
-                input.course_name, [a.name for a in input.activities]
+                request.course_name, [a.name for a in request.activities]
             )
 
-            recommended_docs = await AnalyzeService._lookup_recommended_docs(
-                input.course_name,
+            recommended_docs = await cls._lookup_recommended_docs(
+                request.course_name,
                 [b.name for b in bottlenecks],
                 max_docs=4,
             )
 
-            llm = ChatGroq(
-                model_name="openai/gpt-oss-120b",
+            llm = get_groq_llm(
+                settings.LLM_STRONG_MODEL,
                 temperature=0.2,
-                groq_api_key=settings.GROQ_API_KEY,
                 max_retries=2,
             ).with_structured_output(CourseInsightLLM, method="json_mode")
 
@@ -224,10 +259,10 @@ class AnalyzeService:
             try:
                 insight = await (PROMPT_ANALYZE_COURSE_PROGRESS | llm).ainvoke(
                     {
-                        "course_name": input.course_name,
+                        "course_name": request.course_name,
                         "course_type": course_type,
                         "kpis_json": kpis.model_dump_json(indent=2),
-                        "overall_statistics": input.statistics.model_dump_json(indent=2),
+                        "overall_statistics": request.statistics.model_dump_json(indent=2),
                         "bottlenecks_json": json.dumps(
                             [b.model_dump() for b in bottlenecks], ensure_ascii=False, indent=2
                         ),
@@ -249,8 +284,8 @@ class AnalyzeService:
                 logger.warning("Course insight LLM fallback used: %s", llm_err)
 
             if not summary_html:
-                summary_html = AnalyzeService._build_course_fallback_html(
-                    input.course_name, kpis, bottlenecks, risk_students
+                summary_html = cls._build_course_fallback_html(
+                    request.course_name, kpis, bottlenecks, risk_students
                 )
 
             return {
@@ -259,24 +294,27 @@ class AnalyzeService:
                 "bottlenecks": [b.model_dump() for b in bottlenecks],
                 "risk_students": [r.model_dump() for r in risk_students],
                 "recommended_docs": [d.model_dump() for d in recommended_docs],
-                "trend_history": [p.model_dump() for p in input.snapshot_history],
+                "trend_history": [p.model_dump() for p in request.snapshot_history],
             }
 
+        except AppException:
+            raise
         except Exception as e:
+            logger.exception("Failed to analyze course '%s'", request.course_name)
             raise InternalServerError(
                 message=str(e),
                 type="analyze_course_error",
-            )
+            ) from e
 
-    @staticmethod
-    async def analyze_student(input: AnalyzeStudentRequest) -> dict:
+    @classmethod
+    async def analyze_student(cls, request: AnalyzeStudentRequest) -> dict:
         try:
             predictor = RiskPredictorSingleton.get()
-            all_items = [*input.quizzes, *input.assignments]
+            all_items = [*request.quizzes, *request.assignments]
             total_activities = len(all_items)
 
-            if input.missed_count is not None:
-                missed_count = input.missed_count
+            if request.missed_count is not None:
+                missed_count = request.missed_count
             else:
                 missed_count = sum(
                     1
@@ -284,13 +322,13 @@ class AnalyzeService:
                     if item.timeliness == "missed" or "bỏ lỡ" in item.status.lower()
                 )
 
-            if input.late_count is not None:
-                late_count = input.late_count
+            if request.late_count is not None:
+                late_count = request.late_count
             else:
                 late_count = sum(1 for item in all_items if item.timeliness == "late")
 
             # Tính điểm trung bình học viên nếu payload chưa cung cấp sẵn
-            effective_grade = input.grade_percent
+            effective_grade = request.grade_percent
             if effective_grade is None:
                 item_percents = [item.percent for item in all_items if item.percent is not None]
                 if item_percents:
@@ -298,7 +336,7 @@ class AnalyzeService:
 
             # Tính độ dốc xu hướng từ snapshot lịch sử hoặc chuỗi điểm hoạt động theo thời gian
             snap_grades = [
-                p.grade_percent for p in input.previous_snapshots if p.grade_percent is not None
+                p.grade_percent for p in request.previous_snapshots if p.grade_percent is not None
             ]
             if effective_grade is not None and snap_grades:
                 trend_points = [*snap_grades, effective_grade]
@@ -315,41 +353,27 @@ class AnalyzeService:
 
             trend_slope = compute_score_trend_slope(trend_points)
             class_mean = (
-                input.course_avg_percent if input.course_avg_percent is not None else 65.0
-            )
-            peer_diff = (
-                round(effective_grade - class_mean, 2) if effective_grade is not None else -25.0
+                request.course_avg_percent if request.course_avg_percent is not None else 65.0
             )
 
-            features = build_student_feature_vector(
+            risk_profile = cls._score_student_risk(
+                predictor,
                 grade_percent=effective_grade,
-                completion_percent=input.completion_percent,
-                days_inactive=input.days_inactive,
-                never_accessed=input.never_accessed,
+                completion_percent=request.completion_percent,
+                completion_tracking_enabled=request.completion_tracking_enabled,
+                days_inactive=request.days_inactive,
+                never_accessed=request.never_accessed,
                 missed_count=missed_count,
                 late_count=late_count,
                 total_activities=total_activities,
                 class_mean_percent=class_mean,
                 trend_slope=trend_slope,
             )
-            risk_profile = predictor.predict(
-                features,
-                grade_percent=effective_grade,
-                completion_percent=input.completion_percent,
-                completion_tracking_enabled=input.completion_tracking_enabled,
-                days_inactive=input.days_inactive,
-                never_accessed=input.never_accessed,
-                missed_count=missed_count,
-                late_count=late_count,
-                total_activities=total_activities,
-                trend_slope=trend_slope,
-                peer_diff=peer_diff,
-            )
             risk_profile["grade_percent"] = effective_grade
-            risk_profile["class_avg_percent"] = input.course_avg_percent
-            risk_profile["completion_percent"] = round(input.completion_percent, 1)
-            risk_profile["days_inactive"] = input.days_inactive
-            risk_profile["never_accessed"] = input.never_accessed
+            risk_profile["class_avg_percent"] = request.course_avg_percent
+            risk_profile["completion_percent"] = round(request.completion_percent, 1)
+            risk_profile["days_inactive"] = request.days_inactive
+            risk_profile["never_accessed"] = request.never_accessed
             risk_profile["trend_slope"] = trend_slope
 
             # Thu thập chủ đề yếu (câu hỏi sai hoặc quiz/assign điểm thấp/bỏ lỡ) để tra cứu RAG PDF
@@ -363,14 +387,13 @@ class AnalyzeService:
                 ):
                     weak_topics.append(item.name)
 
-            recommended_docs = await AnalyzeService._lookup_recommended_docs(
-                input.course_name, weak_topics, max_docs=4
+            recommended_docs = await cls._lookup_recommended_docs(
+                request.course_name, weak_topics, max_docs=4
             )
 
-            llm = ChatGroq(
-                model_name="openai/gpt-oss-120b",
+            llm = get_groq_llm(
+                settings.LLM_STRONG_MODEL,
                 temperature=0.4,
-                groq_api_key=settings.GROQ_API_KEY,
                 max_retries=2,
             ).with_structured_output(StudentInsightLLM, method="json_mode")
 
@@ -378,16 +401,16 @@ class AnalyzeService:
             try:
                 insight = await (PROMPT_ANALYZE_STUDENT_PROGRESS | llm).ainvoke(
                     {
-                        "course_name": input.course_name,
-                        "course_type": input.course_type,
+                        "course_name": request.course_name,
+                        "course_type": request.course_type,
                         "risk_profile_json": json.dumps(
                             risk_profile, ensure_ascii=False, indent=2
                         ),
-                        "progress_data": input.model_dump_json(
+                        "progress_data": request.model_dump_json(
                             indent=2, exclude={"course_name", "previous_snapshots"}
                         ),
                         "trend_json": json.dumps(
-                            [p.model_dump() for p in input.previous_snapshots],
+                            [p.model_dump() for p in request.previous_snapshots],
                             ensure_ascii=False,
                             indent=2,
                         ),
@@ -404,19 +427,26 @@ class AnalyzeService:
                 logger.warning("Student insight LLM fallback used: %s", llm_err)
 
             if not summary_html:
-                summary_html = AnalyzeService._build_student_fallback_html(
-                    input.student_name, risk_profile
+                summary_html = cls._build_student_fallback_html(
+                    request.student_name, risk_profile
                 )
 
             return {
                 "response": summary_html,
                 "risk_profile": risk_profile,
                 "recommended_docs": [d.model_dump() for d in recommended_docs],
-                "trend_history": [p.model_dump() for p in input.previous_snapshots],
+                "trend_history": [p.model_dump() for p in request.previous_snapshots],
             }
 
+        except AppException:
+            raise
         except Exception as e:
+            logger.exception(
+                "Failed to analyze student '%s' in course '%s'",
+                request.student_name,
+                request.course_name,
+            )
             raise InternalServerError(
                 message=str(e),
                 type="analyze_student_error",
-            )
+            ) from e

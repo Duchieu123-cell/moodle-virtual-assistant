@@ -1,27 +1,33 @@
+import asyncio
+import logging
+import os
+
+from fastapi import UploadFile
+
+from src.core.config import settings
+from src.core.exception import (
+    AppException,
+    InternalServerError,
+    UnprocessableContentError,
+)
+from src.core.llm import get_groq_llm
+from src.modules.file_processor.service import FileProcessService
+from src.modules.file_processor.upload_utils import (
+    build_staging_path,
+    read_validated_pdf_bytes,
+    resolve_pdf_mimetype,
+    write_bytes_async,
+)
 from src.modules.quiz_gen_bot.prompt import (
     BLOOM_TAXONOMY,
     PROMPT_WITH_CONTENT,
     PROMPT_WITHOUT_CONTENT,
 )
 from src.modules.quiz_gen_bot.schemas import GeneratedQuiz, Question
-from src.modules.file_processor.service import FileProcessService
-from src.core.exception import (
-    AppException,
-    UnprocessableContentError,
-    InternalServerError,
-)
-from src.core.config import settings
-from langchain_groq import ChatGroq
-import asyncio
-import os
-import uuid
-import logging
-from fastapi import UploadFile
 
-GROQ_API_KEY = settings.GROQ_API_KEY
-LLM_MODEL_NAME = "openai/gpt-oss-120b"
 MAX_CONTEXT_CHARS = 45000
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+QUIZ_TEMP_DIR = "files/file_quiz_gen"
 logger = logging.getLogger(__name__)
 
 
@@ -29,10 +35,9 @@ class QuizGenService:
 
     @staticmethod
     def _build_structured_chain(prompt_template, method: str, strict: bool | None):
-        llm = ChatGroq(
-            model_name=LLM_MODEL_NAME,
+        llm = get_groq_llm(
+            settings.LLM_STRONG_MODEL,
             temperature=0.7,
-            groq_api_key=GROQ_API_KEY,
         ).with_structured_output(
             GeneratedQuiz,
             method=method,
@@ -140,23 +145,10 @@ class QuizGenService:
         return [], last_error
 
     @staticmethod
-    def _resolve_upload_mimetype(filename: str, raw_content_type: str | None) -> str:
-        raw_mime = (raw_content_type or "").split(";", 1)[0].strip().lower()
-        if raw_mime == "application/pdf":
-            return "application/pdf"
-        if filename.lower().endswith(".pdf") and raw_mime in (
-            "",
-            "application/octet-stream",
-            "application/x-pdf",
-        ):
-            return "application/pdf"
-        return raw_mime
-
-    @staticmethod
     async def _extract_file_context(file: UploadFile) -> str:
         """Lưu tạm file upload, trích xuất văn bản qua FileProcessService và luôn dọn file tạm."""
         safe_filename = os.path.basename(file.filename or "") or "uploaded.pdf"
-        resolved_mime = QuizGenService._resolve_upload_mimetype(
+        resolved_mime = resolve_pdf_mimetype(
             safe_filename, getattr(file, "content_type", None)
         )
         if resolved_mime != "application/pdf":
@@ -165,25 +157,18 @@ class QuizGenService:
                 type="quiz_generate_error",
             )
 
-        file_bytes = await file.read()
-        if not file_bytes:
-            raise UnprocessableContentError(
-                message="File PDF tải lên bị rỗng (0 bytes).",
-                type="quiz_generate_error",
-            )
-        if len(file_bytes) > MAX_UPLOAD_BYTES:
-            raise UnprocessableContentError(
-                message="Kích thước file PDF vượt quá giới hạn 10MB.",
-                type="quiz_generate_error",
-            )
+        file_bytes = await read_validated_pdf_bytes(
+            file,
+            max_bytes=MAX_UPLOAD_BYTES,
+            error_type="quiz_generate_error",
+            empty_message="File PDF tải lên bị rỗng (0 bytes).",
+            oversized_message="Kích thước file PDF vượt quá giới hạn 10MB.",
+        )
 
-        temp_dir = "files/file_quiz_gen"
-        os.makedirs(temp_dir, exist_ok=True)
-        temp_file_path = os.path.join(temp_dir, f"{uuid.uuid4()}_{safe_filename}")
+        temp_file_path = build_staging_path(QUIZ_TEMP_DIR, safe_filename)
 
         try:
-            with open(temp_file_path, "wb") as buffer:
-                buffer.write(file_bytes)
+            await write_bytes_async(temp_file_path, file_bytes)
 
             logger.info(
                 "Processing uploaded quiz file: filename=%s, bytes=%d, mimetype=%s",
@@ -227,7 +212,7 @@ class QuizGenService:
             total_chars += sep_len + len(chunk)
 
         return "\n\n".join(context_parts)
-    
+
     @staticmethod
     async def quiz_generate(
         context: str | None, request: str, num_easy: int, num_medium: int, num_hard: int
@@ -278,7 +263,7 @@ class QuizGenService:
         num_medium: int,
         num_hard: int,
         file: UploadFile | None,
-    ):
+    ) -> dict:
         try:
             if num_easy < 0 or num_medium < 0 or num_hard < 0:
                 raise UnprocessableContentError(
@@ -300,7 +285,7 @@ class QuizGenService:
                 )
 
             context = await QuizGenService._extract_file_context(file) if has_valid_file else None
-            
+
             logger.debug("Extracted quiz context length: %d chars", len(context) if context else 0)
 
             response = await QuizGenService.quiz_generate(
@@ -318,8 +303,8 @@ class QuizGenService:
         except AppException:
             raise
         except Exception as e:
-            logger.exception("Failed to generate quiz: %s", str(e))
+            logger.exception("Failed to generate quiz: %s", e)
             raise InternalServerError(
                 message="Failed to generate quiz",
                 type="quiz_generate_error",
-            )
+            ) from e

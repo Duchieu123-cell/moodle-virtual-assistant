@@ -1,17 +1,20 @@
+import logging
+
 from langchain_core.output_parsers import StrOutputParser
+
+from src.core.config import settings
+from src.core.llm import get_groq_llm
 from src.modules.chat_bot.rag_bot.prompt import (
     PROMPT_REFINE,
     PROMPT_TRANSLATE,
-    PROMPT_WEB_QUERY_REWRITE
+    PROMPT_WEB_QUERY_REWRITE,
 )
 from src.modules.chat_bot.schemas import ChatTurn, format_chat_history
 
-from langchain_groq import ChatGroq
-from src.core.config import settings
+logger = logging.getLogger(__name__)
 
-GROQ_API_KEY = settings.GROQ_API_KEY
 
-class QueryRefiner():
+class QueryRefiner:
 
     @staticmethod
     async def refine(original_query: str) -> str:
@@ -21,49 +24,41 @@ class QueryRefiner():
                 return original_query.strip()
 
             refined_query = await (
-                PROMPT_REFINE |
-                ChatGroq(
-                    model_name="openai/gpt-oss-20b",
-                    temperature=0,
-                    groq_api_key=GROQ_API_KEY
-                ) |
-                StrOutputParser()
-            ).ainvoke({ "input": original_query })
-            
+                PROMPT_REFINE
+                | get_groq_llm(settings.LLM_FAST_MODEL, temperature=0)
+                | StrOutputParser()
+            ).ainvoke({"input": original_query})
+
             # Fallback: Nếu LLM trả về rỗng (hiếm gặp), dùng query gốc
             if not refined_query:
                 return original_query
-            
+
             # Làm sạch chuỗi kết quả lần cuối
             return refined_query.strip().lower()
-            
+
         except Exception as e:
-            print(f"Error extracting keywords: {e}. Using original query.")
+            logger.warning("Error extracting keywords (%s). Using original query.", e)
             return original_query
 
     @staticmethod
     async def translate(question: str) -> str:
         try:
             translated_question = await (
-                PROMPT_TRANSLATE |
-                ChatGroq(
-                    model_name="openai/gpt-oss-20b",
-                    temperature=0,
-                    groq_api_key=GROQ_API_KEY
-                ) |
-                StrOutputParser()
-            ).ainvoke({ "question": question })
-            
+                PROMPT_TRANSLATE
+                | get_groq_llm(settings.LLM_FAST_MODEL, temperature=0)
+                | StrOutputParser()
+            ).ainvoke({"question": question})
+
             return translated_question.strip()
         except Exception as e:
-            print(f"Error translating question: {e}. Using original question.")
+            logger.warning("Error translating question (%s). Using original question.", e)
             return question
 
     @staticmethod
     async def rewrite_for_web(
         question: str,
         chat_history: list[ChatTurn],
-        fallback_query: str | None = None
+        fallback_query: str | None = None,
     ) -> str:
         """
         Viết lại câu truy vấn tìm kiếm web độc lập ngữ cảnh từ lịch sử hội thoại.
@@ -75,19 +70,17 @@ class QueryRefiner():
 
         try:
             rewritten = await (
-                PROMPT_WEB_QUERY_REWRITE |
-                ChatGroq(
-                    model_name="openai/gpt-oss-20b",
-                    temperature=0,
-                    groq_api_key=GROQ_API_KEY
-                ) |
-                StrOutputParser()
-            ).ainvoke({
-                "chat_history": format_chat_history(chat_history),
-                "question": question
-            })
+                PROMPT_WEB_QUERY_REWRITE
+                | get_groq_llm(settings.LLM_FAST_MODEL, temperature=0)
+                | StrOutputParser()
+            ).ainvoke(
+                {
+                    "chat_history": format_chat_history(chat_history),
+                    "question": question,
+                }
+            )
             cleaned = rewritten.strip().strip('"').strip("'")
             return cleaned if cleaned else base_query
         except Exception as e:
-            print(f"Error rewriting query for web search: {e}. Using base query.")
+            logger.warning("Error rewriting query for web search (%s). Using base query.", e)
             return base_query

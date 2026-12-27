@@ -1,11 +1,11 @@
 import asyncio
 import base64
-from collections import OrderedDict
-from dataclasses import dataclass
 import hashlib
 import io
 import logging
 import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx
@@ -14,21 +14,10 @@ from langchain_groq import ChatGroq
 from PIL import Image
 
 from src.core.config import settings
+from src.core.llm import get_groq_llm
+from src.modules.vision_processor.prompt import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
-
-# Prompt tối ưu riêng cho Slide bài giảng & Giáo trình phục vụ RAG
-SYSTEM_PROMPT = """Bạn là chuyên gia phân tích tài liệu kỹ thuật và học thuật cho hệ thống RAG.
-Hình ảnh được cung cấp là một trang Slide bài giảng hoặc một trang Giáo trình.
-Nhiệm vụ của bạn là trích xuất thông tin từ CÁC THÀNH PHẦN TRỰC QUAN (Sơ đồ, Lưu đồ, Biểu đồ, Bảng biểu, Công thức toán học/hóa học, hoặc Ảnh chụp màn hình code/kiến trúc).
-
-QUY TẮC BẮT BUỘC:
-1. KHÔNG chép lại các đoạn văn bản/gạch đầu dòng thông thường đã hiển thị rõ trên trang (vì hệ thống đã trích xuất text riêng), chỉ dùng chúng để hiểu ngữ cảnh.
-2. Nếu có Lưu đồ (Flowchart) / Sơ đồ kiến trúc (Architecture Diagram): Mô tả rõ luồng đi, các thành phần và mối quan hệ nhân quả/thứ tự (VD: A -> B -> C).
-3. Nếu có Biểu đồ (Chart/Graph): Nêu rõ tên biểu đồ, ý nghĩa các trục (X, Y), số liệu nổi bật và xu hướng chính.
-4. Nếu có Bảng biểu (Table) hoặc Công thức phức tạp: Chuyển đổi chính xác sang định dạng Markdown Table hoặc LaTeX.
-5. Nếu trang CHỈ chứa hình ảnh trang trí, ảnh minh họa chung chung (con người, phong cảnh, logo, icon) không mang kiến thức học thuật, hoặc không có biểu đồ/sơ đồ nào có ý nghĩa: Chỉ trả về đúng từ khóa: SKIP_IMAGE (không giải thích gì thêm).
-"""
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 35.0
@@ -83,15 +72,26 @@ def _parse_retry_after(headers: dict | None, default: float) -> float:
 
 class VisionProcessService:
     _endpoints: list[_VisionEndpointState] | None = None
-    _groq_clients: dict[str, ChatGroq] = {}
+    _gemini_http_client: httpx.AsyncClient | None = None
     _image_cache: OrderedDict[str, str] = OrderedDict()
 
     @classmethod
     def reset_state(cls) -> None:
         """Reset trạng thái endpoint/cooldown/cache (hữu ích cho unit tests hoặc reload config)."""
         cls._endpoints = None
-        cls._groq_clients = {}
+        cls._gemini_http_client = None
         cls._image_cache = OrderedDict()
+
+    @classmethod
+    async def close(cls) -> None:
+        """Đóng HTTP client dùng chung cho Gemini khi FastAPI shutdown."""
+        client = cls._gemini_http_client
+        cls._gemini_http_client = None
+        if client is not None and hasattr(client, "aclose") and not getattr(client, "is_closed", False):
+            try:
+                await client.aclose()
+            except Exception as exc:
+                logger.warning("Error closing Gemini Vision HTTP client: %s", exc)
 
     @classmethod
     def _build_endpoints(cls) -> list[_VisionEndpointState]:
@@ -128,17 +128,20 @@ class VisionProcessService:
 
     @classmethod
     def _get_groq_client(cls, model_name: str) -> ChatGroq:
-        client = cls._groq_clients.get(model_name)
-        if client is None:
-            # max_retries=0 để fast-fail khi gặp 429 và chuyển ngay sang fallback thay vì treo SDK
-            client = ChatGroq(
-                model_name=model_name,
-                groq_api_key=settings.GROQ_API_KEY,
-                temperature=0.0,
-                max_retries=0,
-                timeout=VISION_HTTP_TIMEOUT_SECONDS,
-            )
-            cls._groq_clients[model_name] = client
+        # max_retries=0 để fast-fail khi gặp 429 và chuyển ngay sang fallback thay vì treo SDK
+        return get_groq_llm(
+            model_name,
+            temperature=0.0,
+            max_retries=0,
+            timeout=VISION_HTTP_TIMEOUT_SECONDS,
+        )
+
+    @classmethod
+    def _get_gemini_http_client(cls) -> httpx.AsyncClient:
+        client = cls._gemini_http_client
+        if client is None or getattr(client, "is_closed", False):
+            client = httpx.AsyncClient(timeout=VISION_HTTP_TIMEOUT_SECONDS)
+            cls._gemini_http_client = client
         return client
 
     @staticmethod
@@ -234,8 +237,8 @@ class VisionProcessService:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=VISION_HTTP_TIMEOUT_SECONDS) as client:
-                resp = await client.post(url, headers=headers, json=payload)
+            client = cls._get_gemini_http_client()
+            resp = await client.post(url, headers=headers, json=payload)
         except Exception as exc:
             raise _TransientProviderError(f"Gemini network error: {exc}") from exc
 
@@ -385,5 +388,5 @@ class VisionProcessService:
             return "error"
 
         except Exception as e:
-            logger.exception("Vision model failed unexpectedly: %s", str(e))
+            logger.exception("Vision model failed unexpectedly: %s", e)
             return "error"

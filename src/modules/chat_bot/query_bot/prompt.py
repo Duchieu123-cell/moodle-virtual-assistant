@@ -120,7 +120,7 @@ You are a virtual assistant that provides an accurate answer to the user's quest
 STUDENT_CONSTRAINT = """
 ## CRITICAL SECURITY RULE FOR STUDENT:
 1. The user is a STUDENT. You MUST restrict all queries to their own personal data only.
-2. Every generated query MUST include a WHERE or JOIN condition filtering exactly by their user ID: {id}.
+2. Every generated query MUST include a WHERE or JOIN condition filtering exactly by their user ID: {user_id}.
 3. ABSOLUTELY DO NOT generate queries that expose grades, assignments, or personal info of other users.
 4. If the student asks for information about other students, generate a SELECT query returning a 'Permission Denied' message or empty.
 """

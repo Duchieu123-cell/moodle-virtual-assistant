@@ -1,18 +1,29 @@
-from src.modules.intent_classifier.main import IntentClassifierSingleton
-from src.modules.chat_bot.query_bot.schemas import (
-    SQLGenerationRequest,
-    AnswerGenerationRequest
-)
-from src.modules.chat_bot.schemas import Message
-from src.modules.chat_bot.query_bot.service import QueryService
-from src.modules.chat_bot.talk_bot.service import TalkService
-from src.modules.chat_bot.rag_bot.service import RagService
+import asyncio
 import logging
+from typing import Any
+
+from src.modules.chat_bot.query_bot.schemas import (
+    AnswerGenerationRequest,
+    SQLGenerationRequest,
+)
+from src.modules.chat_bot.query_bot.service import QueryService
+from src.modules.chat_bot.rag_bot.service import RagService
+from src.modules.chat_bot.schemas import Message
+from src.modules.chat_bot.talk_bot.service import TalkService
+from src.modules.intent_classifier.main import IntentClassifierSingleton
 
 logger = logging.getLogger(__name__)
 
-class ChatService():
-    intent_classifier = IntentClassifierSingleton.get()
+
+class ChatService:
+    intent_classifier: Any = None
+
+    @classmethod
+    def _get_intent_classifier(cls):
+        """Khởi tạo lazy IntentClassifierSingleton (hỗ trợ inject mock khi test)."""
+        if cls.intent_classifier is None:
+            cls.intent_classifier = IntentClassifierSingleton.get()
+        return cls.intent_classifier
 
     @staticmethod
     async def _attach_title_if_new(user_msg: str, chat_history: list, response: dict) -> dict:
@@ -26,22 +37,23 @@ class ChatService():
             response["new_conversation_title"] = title_of_new_conversation
         return response
 
-    @staticmethod
-    async def chat(data: Message):
+    @classmethod
+    async def chat(cls, data: Message) -> dict[str, Any]:
         user_msg = data.message
 
-        # 1. Phân loại Intent bằng Machine Learning (Nhanh & Chính xác)
+        # 1. Phân loại Intent bằng Machine Learning (bọc to_thread để không chặn event loop)
         logger.info("Start to classify intent for '%s'", user_msg)
-        role: int = ChatService.intent_classifier.predict(user_msg)
-        logger.info("Detected role for '%s': %d", user_msg, role)
-        # 2. Định tuyến (Routing)
+        classifier = cls._get_intent_classifier()
+        intent_label: int = await asyncio.to_thread(classifier.predict, user_msg)
+        logger.info("Detected intent for '%s': %d", user_msg, intent_label)
 
-        if role == 1:
+        # 2. Định tuyến (Routing)
+        if intent_label == 1:
             # Intent: Hỏi kiến thức (RAG)
             response = await RagService.rag(user_msg, data.chat_history)
-            return await ChatService._attach_title_if_new(user_msg, data.chat_history, response)
+            return await cls._attach_title_if_new(user_msg, data.chat_history, response)
 
-        elif role == 2:
+        if intent_label == 2:
             # Intent: Hỏi thông tin cá nhân/DB (Query)
             # Không cần kiểm tra đoạn chat mới vì đang ở bước 1
             # là chuyển đổi tin nhắn thành mã SQL (generate_sql)
@@ -56,18 +68,17 @@ class ChatService():
                 )
             )
 
-        else:
-            # Intent: Chitchat/System Info (Talk)
-            response = await TalkService.talk(user_msg, data.chat_history)
-            return await ChatService._attach_title_if_new(user_msg, data.chat_history, response)
+        # Intent: Chitchat/System Info (Talk)
+        response = await TalkService.talk(user_msg, data.chat_history)
+        return await cls._attach_title_if_new(user_msg, data.chat_history, response)
 
     @staticmethod
-    async def generate_sql(request: SQLGenerationRequest):
+    async def generate_sql(request: SQLGenerationRequest) -> dict[str, str]:
         return await QueryService.generate_sql(request)
 
-    @staticmethod
-    async def generate_answer(request: AnswerGenerationRequest):
+    @classmethod
+    async def generate_answer(cls, request: AnswerGenerationRequest) -> dict[str, Any]:
         response = await QueryService.generate_answer(request)
-        return await ChatService._attach_title_if_new(
+        return await cls._attach_title_if_new(
             request.message, request.chat_history, response
         )

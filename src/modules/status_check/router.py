@@ -1,12 +1,16 @@
 from fastapi import APIRouter
+from pydantic import BaseModel
 
 router = APIRouter(
     prefix="/status",
     tags=["Status Check"],
 )
 
-@router.get(
-    ""
-)
-async def health_check():
-    return { "status": "ok" }
+
+class StatusResponse(BaseModel):
+    status: str
+
+
+@router.get("", response_model=StatusResponse)
+async def health_check() -> StatusResponse:
+    return StatusResponse(status="ok")

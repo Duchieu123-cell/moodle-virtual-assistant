@@ -2,16 +2,15 @@ import logging
 
 from fastapi import APIRouter, File, Form, UploadFile
 
+from src.modules.quiz_gen_bot.schemas import GeneratedQuiz
 from src.modules.quiz_gen_bot.service import QuizGenService
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(
-    tags=["Quiz Generation Bot"]
-)
+router = APIRouter(tags=["Quiz Generation Bot"])
 
 
-@router.post("/generate_quiz")
+@router.post("/generate_quiz", response_model=GeneratedQuiz)
 async def generate_quiz(
     prompt: str = Form(""),
     num_easy: int = Form(5),

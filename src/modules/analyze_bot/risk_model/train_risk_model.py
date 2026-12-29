@@ -5,8 +5,8 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import classification_report, roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import brier_score_loss, classification_report, roc_auc_score
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -26,10 +26,11 @@ PROFILE_GROUP_COLUMN = "profile_group"
 
 PROFILE_GROUPS = (
     "stable_active",
-    "silent_dropout",
-    "academic_struggling",
-    "zero_grade_inactive",
+    "steady_passing",
     "borderline",
+    "academic_struggling",
+    "silent_dropout",
+    "zero_grade_inactive",
 )
 
 DEFAULT_DATASET_PATH = (
@@ -41,122 +42,160 @@ DEFAULT_MODEL_PATH = (
 )
 
 
+def _zero_inflated_uniform(
+    rng: np.random.Generator, zero_prob: float, low: float, high: float
+) -> float:
+    if rng.uniform(0.0, 1.0) < zero_prob:
+        return 0.0
+    return float(rng.uniform(low, high))
+
+
 def build_synthetic_dataframe(
     n_samples: int = 3000, random_state: int = 42
 ) -> pd.DataFrame:
     """
-    Tạo tập dữ liệu hành vi học tập chuẩn hóa trên miền LMS (gồm 8 đặc trưng,
-    nhãn at_risk và cột mô tả profile_group cho 5 nhóm hồ sơ) để xuất CSV hoặc huấn luyện.
+    Tạo tập dữ liệu hành vi học tập chuẩn hóa theo phân phối Time-Aware (due-scoped)
+    trên miền LMS gồm 8 đặc trưng, nhãn at_risk cân bằng tự nhiên và cột profile_group
+    cho 6 nhóm hồ sơ thực tế để xuất CSV hoặc huấn luyện.
     """
     rng = np.random.default_rng(random_state)
-    rows = []
+    rows: list[dict[str, float | str]] = []
 
-    # Chia theo các nhóm hồ sơ học viên thực tế trên LMS
-    n_per_group = n_samples // 5
-    remainder = n_samples - n_per_group * 5
+    n_groups = len(PROFILE_GROUPS)
+    n_per_group = n_samples // n_groups
+    remainder = n_samples - n_per_group * n_groups
 
-    # 1. Học viên ổn định / tích cực
+    # 1. Học viên giỏi / tích cực (đúng hạn, điểm cao)
     for _ in range(n_per_group + remainder):
-        grade = float(np.clip(rng.normal(0.80, 0.10), 0.55, 1.0))
-        class_mean = float(np.clip(rng.normal(0.70, 0.08), 0.45, 0.85))
+        grade = float(np.clip(rng.normal(0.86, 0.07), 0.72, 1.0))
+        class_mean = float(rng.uniform(0.55, 0.85))
         rows.append(
             {
                 "grade_percent_norm": grade,
                 "has_grade": 1.0,
-                "completion_rate": float(np.clip(rng.normal(0.85, 0.12), 0.5, 1.0)),
-                "missed_ratio": float(np.clip(rng.beta(1.0, 12.0), 0.0, 0.25)),
-                "late_ratio": float(np.clip(rng.beta(1.2, 8.0), 0.0, 0.35)),
-                "days_inactive_norm": float(np.clip(rng.exponential(0.10), 0.0, 0.30)),
-                "score_trend_slope": float(np.clip(rng.normal(0.10, 0.18), -0.3, 0.8)),
-                "peer_gap": grade - class_mean,
+                "completion_rate": float(np.clip(rng.normal(0.95, 0.06), 0.75, 1.0)),
+                "missed_ratio": _zero_inflated_uniform(rng, 0.90, 0.05, 0.15),
+                "late_ratio": _zero_inflated_uniform(rng, 0.80, 0.05, 0.25),
+                "days_inactive_norm": float(np.clip(rng.exponential(0.06), 0.0, 0.20)),
+                "score_trend_slope": float(np.clip(rng.normal(0.12, 0.15), -0.25, 0.80)),
+                "peer_gap": float(np.clip(grade - class_mean, -1.0, 1.0)),
                 PROFILE_GROUP_COLUMN: "stable_active",
             }
         )
 
-    # 2. Học viên điểm khá nhưng đang có dấu hiệu bỏ bê / giảm dần (Silent Dropout)
+    # 2. Học viên trung bình-khá ổn định (qua môn đều, nộp đủ bài đến hạn)
     for _ in range(n_per_group):
-        grade = float(np.clip(rng.normal(0.68, 0.12), 0.40, 0.90))
-        class_mean = float(np.clip(rng.normal(0.70, 0.07), 0.50, 0.85))
+        grade = float(np.clip(rng.normal(0.67, 0.06), 0.55, 0.80))
+        class_mean = float(rng.uniform(0.50, 0.82))
         rows.append(
             {
                 "grade_percent_norm": grade,
                 "has_grade": 1.0,
-                "completion_rate": float(np.clip(rng.normal(0.35, 0.15), 0.05, 0.65)),
-                "missed_ratio": float(np.clip(rng.uniform(0.25, 0.70), 0.2, 0.8)),
-                "late_ratio": float(np.clip(rng.uniform(0.10, 0.45), 0.0, 0.6)),
-                "days_inactive_norm": float(np.clip(rng.uniform(0.40, 1.0), 0.35, 1.0)),
-                "score_trend_slope": float(np.clip(rng.normal(-0.35, 0.20), -1.0, 0.0)),
-                "peer_gap": grade - class_mean,
-                PROFILE_GROUP_COLUMN: "silent_dropout",
+                "completion_rate": float(np.clip(rng.normal(0.88, 0.10), 0.65, 1.0)),
+                "missed_ratio": _zero_inflated_uniform(rng, 0.85, 0.05, 0.20),
+                "late_ratio": _zero_inflated_uniform(rng, 0.60, 0.10, 0.40),
+                "days_inactive_norm": float(np.clip(rng.exponential(0.09), 0.0, 0.27)),
+                "score_trend_slope": float(np.clip(rng.normal(0.03, 0.16), -0.30, 0.60)),
+                "peer_gap": float(np.clip(grade - class_mean, -1.0, 1.0)),
+                PROFILE_GROUP_COLUMN: "steady_passing",
             }
         )
 
-    # 3. Học viên yếu về học thuật (nộp đủ nhưng điểm thấp)
+    # 3. Nhóm ranh giới (điểm sát ngưỡng đạt hoặc hay nộp trễ / dao động)
     for _ in range(n_per_group):
-        grade = float(np.clip(rng.normal(0.36, 0.11), 0.05, 0.55))
-        class_mean = float(np.clip(rng.normal(0.68, 0.08), 0.50, 0.85))
+        grade = float(np.clip(rng.normal(0.56, 0.08), 0.42, 0.74))
+        class_mean = float(rng.uniform(0.48, 0.82))
         rows.append(
             {
                 "grade_percent_norm": grade,
                 "has_grade": 1.0,
-                "completion_rate": float(np.clip(rng.normal(0.62, 0.18), 0.20, 0.95)),
-                "missed_ratio": float(np.clip(rng.beta(1.8, 5.0), 0.0, 0.5)),
-                "late_ratio": float(np.clip(rng.beta(2.0, 5.0), 0.0, 0.6)),
-                "days_inactive_norm": float(np.clip(rng.uniform(0.05, 0.45), 0.0, 0.6)),
-                "score_trend_slope": float(np.clip(rng.normal(-0.15, 0.25), -0.8, 0.4)),
-                "peer_gap": grade - class_mean,
+                "completion_rate": float(np.clip(rng.normal(0.76, 0.15), 0.40, 1.0)),
+                "missed_ratio": _zero_inflated_uniform(rng, 0.55, 0.08, 0.35),
+                "late_ratio": _zero_inflated_uniform(rng, 0.40, 0.15, 1.0),
+                "days_inactive_norm": float(np.clip(rng.uniform(0.03, 0.35), 0.0, 0.45)),
+                "score_trend_slope": float(np.clip(rng.normal(-0.05, 0.22), -0.65, 0.50)),
+                "peer_gap": float(np.clip(grade - class_mean, -1.0, 1.0)),
+                PROFILE_GROUP_COLUMN: "borderline",
+            }
+        )
+
+    # 4. Học viên yếu học thuật (gồm cả phân nhóm chăm chỉ nộp đủ 100% nhưng điểm trượt)
+    for idx in range(n_per_group):
+        grade = float(np.clip(rng.normal(0.36, 0.09), 0.08, 0.50))
+        class_mean = float(rng.uniform(0.42, 0.85))
+        is_diligent = (idx % 2) == 0
+        if is_diligent:
+            comp = float(rng.uniform(0.80, 1.0))
+            missed = _zero_inflated_uniform(rng, 0.80, 0.05, 0.20)
+            late = _zero_inflated_uniform(rng, 0.60, 0.10, 0.50)
+            inactive = float(rng.uniform(0.0, 0.20))
+        else:
+            comp = float(np.clip(rng.normal(0.60, 0.15), 0.25, 0.90))
+            missed = float(rng.uniform(0.10, 0.45))
+            late = float(rng.uniform(0.15, 0.85))
+            inactive = float(rng.uniform(0.05, 0.45))
+        rows.append(
+            {
+                "grade_percent_norm": grade,
+                "has_grade": 1.0,
+                "completion_rate": comp,
+                "missed_ratio": missed,
+                "late_ratio": late,
+                "days_inactive_norm": inactive,
+                "score_trend_slope": float(np.clip(rng.normal(-0.18, 0.22), -0.85, 0.35)),
+                "peer_gap": float(np.clip(grade - class_mean, -1.0, 1.0)),
                 PROFILE_GROUP_COLUMN: "academic_struggling",
             }
         )
 
-    # 4. Học viên chưa có điểm / không tương tác (Zero-grade / Inactive)
+    # 5. Học viên điểm từng khá nhưng bỏ bê / giảm dần (Silent Dropout)
+    for _ in range(n_per_group):
+        grade = float(np.clip(rng.normal(0.70, 0.11), 0.45, 0.92))
+        class_mean = float(rng.uniform(0.52, 0.82))
+        rows.append(
+            {
+                "grade_percent_norm": grade,
+                "has_grade": 1.0,
+                "completion_rate": float(np.clip(rng.normal(0.42, 0.16), 0.05, 0.75)),
+                "missed_ratio": float(rng.uniform(0.25, 0.85)),
+                "late_ratio": _zero_inflated_uniform(rng, 0.30, 0.15, 0.85),
+                "days_inactive_norm": float(rng.uniform(0.40, 1.0)),
+                "score_trend_slope": float(np.clip(rng.normal(-0.40, 0.20), -1.0, 0.0)),
+                "peer_gap": float(np.clip(grade - class_mean, -1.0, 1.0)),
+                PROFILE_GROUP_COLUMN: "silent_dropout",
+            }
+        )
+
+    # 6. Học viên chưa có điểm dù đã có bài đến hạn / không tương tác (Zero-grade / Inactive)
     for _ in range(n_per_group):
         rows.append(
             {
                 "grade_percent_norm": 0.5,
                 "has_grade": 0.0,
-                "completion_rate": float(np.clip(rng.exponential(0.10), 0.0, 0.35)),
-                "missed_ratio": float(np.clip(rng.uniform(0.40, 1.0), 0.3, 1.0)),
+                "completion_rate": float(np.clip(rng.exponential(0.08), 0.0, 0.30)),
+                "missed_ratio": float(rng.uniform(0.40, 1.0)),
                 "late_ratio": 0.0,
-                "days_inactive_norm": float(np.clip(rng.uniform(0.45, 1.0), 0.4, 1.0)),
+                "days_inactive_norm": float(rng.uniform(0.40, 1.0)),
                 "score_trend_slope": 0.0,
-                "peer_gap": -0.35,
+                "peer_gap": -0.25,
                 PROFILE_GROUP_COLUMN: "zero_grade_inactive",
-            }
-        )
-
-    # 5. Nhóm ranh giới (Borderline / Trung bình)
-    for _ in range(n_per_group):
-        grade = float(np.clip(rng.normal(0.58, 0.12), 0.35, 0.80))
-        class_mean = float(np.clip(rng.normal(0.66, 0.08), 0.48, 0.82))
-        rows.append(
-            {
-                "grade_percent_norm": grade,
-                "has_grade": 1.0,
-                "completion_rate": float(np.clip(rng.normal(0.58, 0.18), 0.20, 0.90)),
-                "missed_ratio": float(np.clip(rng.uniform(0.0, 0.35), 0.0, 0.45)),
-                "late_ratio": float(np.clip(rng.uniform(0.0, 0.40), 0.0, 0.50)),
-                "days_inactive_norm": float(np.clip(rng.uniform(0.05, 0.45), 0.0, 0.55)),
-                "score_trend_slope": float(np.clip(rng.normal(0.0, 0.22), -0.6, 0.6)),
-                "peer_gap": grade - class_mean,
-                PROFILE_GROUP_COLUMN: "borderline",
             }
         )
 
     df = pd.DataFrame(rows, columns=[*FEATURE_NAMES, PROFILE_GROUP_COLUMN])
 
-    # Log-odds sư phạm để gán nhãn xác suất kèm nhiễu ngẫu nhiên thực tế
+    # Log-odds sư phạm đã hiệu chỉnh để nhấn mạnh đúng mức cả học lực lẫn hành vi
     logits = (
-        -3.2 * (df["grade_percent_norm"] - 0.55) * df["has_grade"]
-        + 1.3 * (1.0 - df["has_grade"])
-        - 1.9 * (df["completion_rate"] - 0.55)
-        + 3.4 * df["missed_ratio"]
-        + 1.2 * df["late_ratio"]
-        + 2.6 * df["days_inactive_norm"]
-        - 1.6 * df["score_trend_slope"]
+        -7.8 * (df["grade_percent_norm"] - 0.52) * df["has_grade"]
+        + 2.4 * (1.0 - df["has_grade"])
+        - 2.2 * (df["completion_rate"] - 0.65)
+        + 4.5 * df["missed_ratio"]
+        + 1.8 * df["late_ratio"]
+        + 3.6 * df["days_inactive_norm"]
+        - 1.8 * df["score_trend_slope"]
         - 1.4 * df["peer_gap"]
-        - 0.6
-        + rng.normal(0.0, 0.35, size=len(df))
+        - 0.60
+        + rng.normal(0.0, 0.25, size=len(df))
     )
     probs = 1.0 / (1.0 + np.exp(-logits))
     df[TARGET_COLUMN] = (rng.uniform(0.0, 1.0, size=len(df)) < probs).astype(int)
@@ -272,6 +311,7 @@ def train_and_save(
     regenerate_data: bool = False,
     n_samples: int = 3000,
     random_state: int = 42,
+    class_weight: str | None = None,
 ) -> Pipeline:
     """Huấn luyện Pipeline (StandardScaler + LogisticRegression) từ CSV và lưu ra đĩa."""
     if csv_path is not None and regenerate_data:
@@ -304,22 +344,42 @@ def train_and_save(
             (
                 "clf",
                 LogisticRegression(
-                    class_weight="balanced",
+                    class_weight=class_weight,
                     max_iter=1000,
                     random_state=random_state,
                 ),
             ),
         ]
     )
+
+    min_class_count = int(min(np.sum(y == 0), np.sum(y == 1)))
+    n_splits = min(5, min_class_count)
+    if n_splits >= 2:
+        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        cv_scores = cross_val_score(pipeline, X, y, cv=cv, scoring="roc_auc")
+        cv_summary = f"{cv_scores.mean():.4f} +/- {cv_scores.std():.4f} ({n_splits}-fold)"
+    else:
+        cv_summary = "N/A"
+
     pipeline.fit(X_train, y_train)
 
     y_pred = pipeline.predict(X_test)
     y_prob = pipeline.predict_proba(X_test)[:, 1]
     roc = roc_auc_score(y_test, y_prob)
+    brier = brier_score_loss(y_test, y_prob)
 
     print("=== Risk Predictor Evaluation ===")
-    print(f"ROC-AUC: {roc:.4f}")
+    print(f"CV ROC-AUC  : {cv_summary}")
+    print(f"Test ROC-AUC: {roc:.4f} | Brier Score: {brier:.4f}")
+    print(
+        f"Calibration : Mean Pred Prob = {y_prob.mean():.4f} vs True Rate = {y_test.mean():.4f}"
+    )
     print(classification_report(y_test, y_pred, target_names=["Low Risk", "At Risk"]))
+
+    clf = pipeline.named_steps["clf"]
+    print(f"Learned Coefficients (intercept={clf.intercept_[0]:+.4f}):")
+    for fname, coef in zip(FEATURE_NAMES, clf.coef_[0]):
+        print(f"  - {fname:<20}: {coef:+.4f}")
 
     output_model_path = Path(model_path)
     output_model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +396,7 @@ if __name__ == "__main__":
         "--csv-path",
         type=str,
         default=None,
-        help="Optional custom CSV export (defaults to src/modules/analyze_bot/data/risk_dataset.csv).",
+        help="Optional custom CSV dataset (defaults to src/modules/analyze_bot/data/risk_dataset.csv).",
     )
     parser.add_argument(
         "--model-path",
@@ -366,6 +426,13 @@ if __name__ == "__main__":
         default=42,
         help="Random seed for synthetic data generation and train/test split.",
     )
+    parser.add_argument(
+        "--class-weight",
+        type=str,
+        default=None,
+        choices=["balanced"],
+        help="Optional LogisticRegression class_weight (omit for calibrated probabilities on balanced datasets).",
+    )
     args = parser.parse_args()
 
     if args.export_only:
@@ -386,4 +453,5 @@ if __name__ == "__main__":
             regenerate_data=args.regenerate_data,
             n_samples=args.n_samples,
             random_state=args.random_state,
+            class_weight=args.class_weight,
         )

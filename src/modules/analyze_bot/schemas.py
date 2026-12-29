@@ -1,20 +1,51 @@
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field
 
-from src.modules.analyze_bot.course_classifier import infer_course_type
+# ===============================================================
+# TYPE ALIASES
+# ===============================================================
+ActivityType = Literal["quiz", "assign"]
+ActivityTimeStatus = Literal["upcoming", "open", "due_soon", "closed", "no_deadline"]
+EvaluationBasis = Literal["full", "early_graded", "engagement_only"]
+AssessmentMaturity = Literal[
+    "pre_start", "no_due_activities", "early", "mid", "mature"
+]
+RiskTier = Literal["high", "medium", "low"]
+
+
+# ===============================================================
+# SHARED DOMAIN MODELS
+# ===============================================================
+class EvaluationScope(BaseModel):
+    evaluated_at: int | None = None
+    course_startdate: int | None = None
+    course_enddate: int | None = None
+    course_elapsed_percent: float | None = None
+    total_activities: int = 0
+    due_activities: int = 0
+    open_activities: int = 0
+    due_soon_activities: int = 0
+    upcoming_activities: int = 0
+    no_deadline_activities: int = 0
+    has_graded_data: bool = False
+    has_completion_baseline: bool = True
+    assessment_maturity: AssessmentMaturity = "mature"
 
 
 class Info(BaseModel):
     name: str
     status: str  # Tương thích ngược: điểm cao nhất/chưa làm/bỏ lỡ
-    activity_type: Literal["quiz", "assign"] = "quiz"
+    activity_type: ActivityType = "quiz"
+    time_status: ActivityTimeStatus = "closed"
+    open_time: int | None = None
+    due_time: int | None = None
     score: float | None = None
     max_grade: float | None = None
     percent: float | None = None
     class_avg_percent: float | None = None
     attempts: int = 0
-    timeliness: str = "pending"  # on_time | late | missed | submitted_ungraded | pending
+    timeliness: str = "pending"  # on_time | late | missed | submitted_ungraded | open | upcoming | pending
     timestamp: int | None = None
     wrong_topics: list[str] = Field(default_factory=list)
 
@@ -27,6 +58,71 @@ class StudentSnapshotPoint(BaseModel):
     timecreated: int = 0
 
 
+class Stats(BaseModel):
+    total_students: int
+    good: int
+    average: int
+    poor: int
+    good_percent: float
+    average_percent: float
+    poor_percent: float
+    no_grade: int = 0
+    no_grade_percent: float = 0.0
+
+
+class Student(BaseModel):
+    fullname: str
+    course_completion_percentage: float
+
+
+class CourseStudentMetric(BaseModel):
+    user_id: int
+    fullname: str
+    grade_percent: float | None = None
+    completion_percent: float = 0.0
+    overall_completion_percent: float | None = None
+    has_completion_baseline: bool = True
+    days_inactive: int = 0
+    never_accessed: bool = False
+    in_grace_period: bool = False
+    missed_count: int = 0
+    late_count: int = 0
+    total_activities: int = 0
+    due_activities: int | None = None
+    graded_activities_count: int | None = None
+    submitted_ungraded_count: int = 0
+    recent_grade_points: list[float] = Field(default_factory=list)
+    previous_risk_score: int | None = None
+
+
+class ActivityStat(BaseModel):
+    name: str
+    activity_type: ActivityType = "quiz"
+    course_module_id: int = 0
+    time_status: ActivityTimeStatus = "closed"
+    open_time: int | None = None
+    due_time: int | None = None
+    avg_percent: float | None = None
+    submission_rate: float = 0.0
+    pass_rate: float | None = None
+    missed_count: int = 0
+    late_count: int = 0
+    graded_count: int | None = None
+    eligible_students_count: int | None = None
+
+
+class CourseSnapshotPoint(BaseModel):
+    mean_grade: float
+    median_grade: float = 0.0
+    avg_completion: float = 0.0
+    high_risk_count: int = 0
+    total_students: int = 0
+    timecreated: int = 0
+
+
+# ===============================================================
+# REQUEST SCHEMAS
+# ===============================================================
 class AnalyzeStudentRequest(BaseModel):
     student_name: str
     course_name: str
@@ -40,62 +136,14 @@ class AnalyzeStudentRequest(BaseModel):
     course_avg_percent: float | None = None
     missed_count: int | None = None
     late_count: int | None = None
+    due_activities: int | None = None
+    graded_activities_count: int | None = None
+    submitted_ungraded_count: int = 0
+    overall_completion_percent: float | None = None
+    has_completion_baseline: bool = True
+    in_grace_period: bool = False
+    evaluation_scope: EvaluationScope | None = None
     previous_snapshots: list[StudentSnapshotPoint] = Field(default_factory=list)
-
-    @computed_field
-    def course_type(self) -> str:
-        activity_names = [q.name for q in self.quizzes] + [a.name for a in self.assignments]
-        return infer_course_type(self.course_name, activity_names)
-
-
-class Stats(BaseModel):
-    total_students: int
-    good: int
-    average: int
-    poor: int
-    good_percent: float
-    average_percent: float
-    poor_percent: float
-    no_grade: int = 0
-
-
-class Student(BaseModel):
-    fullname: str
-    course_completion_percentage: float
-
-
-class CourseStudentMetric(BaseModel):
-    user_id: int
-    fullname: str
-    grade_percent: float | None = None
-    completion_percent: float = 0.0
-    days_inactive: int = 0
-    never_accessed: bool = False
-    missed_count: int = 0
-    late_count: int = 0
-    total_activities: int = 0
-    recent_grade_points: list[float] = Field(default_factory=list)
-    previous_risk_score: int | None = None
-
-
-class ActivityStat(BaseModel):
-    name: str
-    activity_type: Literal["quiz", "assign"] = "quiz"
-    course_module_id: int = 0
-    avg_percent: float | None = None
-    submission_rate: float = 0.0
-    pass_rate: float | None = None
-    missed_count: int = 0
-    late_count: int = 0
-
-
-class CourseSnapshotPoint(BaseModel):
-    mean_grade: float
-    median_grade: float = 0.0
-    avg_completion: float = 0.0
-    high_risk_count: int = 0
-    total_students: int = 0
-    timecreated: int = 0
 
 
 class AnalyzeCourseRequest(BaseModel):
@@ -106,6 +154,7 @@ class AnalyzeCourseRequest(BaseModel):
     students: list[CourseStudentMetric] = Field(default_factory=list)
     activities: list[ActivityStat] = Field(default_factory=list)
     completion_tracking_enabled: bool = True
+    evaluation_scope: EvaluationScope | None = None
     previous_snapshot: CourseSnapshotPoint | None = None
     snapshot_history: list[CourseSnapshotPoint] = Field(default_factory=list)
 
@@ -123,6 +172,10 @@ class CourseKPIs(BaseModel):
     inactive_7d_count: int
     no_grade_count: int
     high_risk_count: int
+    due_activities: int = 0
+    total_activities: int = 0
+    has_graded_data: bool = True
+    has_completion_baseline: bool = True
     mean_grade_delta: float | None = None
     avg_completion_delta: float | None = None
     high_risk_delta: int | None = None
@@ -130,8 +183,9 @@ class CourseKPIs(BaseModel):
 
 class BottleneckActivity(BaseModel):
     name: str
-    activity_type: Literal["quiz", "assign"]
+    activity_type: ActivityType
     course_module_id: int
+    time_status: ActivityTimeStatus = "closed"
     avg_percent: float | None = None
     submission_rate: float
     pass_rate: float | None = None
@@ -148,10 +202,30 @@ class RiskStudentOutput(BaseModel):
     days_inactive: int
     never_accessed: bool = False
     risk_score: int
-    risk_tier: Literal["high", "medium", "low"]
+    risk_tier: RiskTier
     ml_probability: float
+    evaluation_basis: EvaluationBasis = "full"
     risk_reasons: list[str] = Field(default_factory=list)
     risk_delta: int | None = None
+
+
+class StudentRiskProfile(BaseModel):
+    risk_score: int
+    risk_tier: RiskTier
+    ml_probability: float
+    evaluation_basis: EvaluationBasis = "full"
+    risk_reasons: list[str] = Field(default_factory=list)
+    grade_percent: float | None = None
+    class_avg_percent: float | None = None
+    completion_percent: float = 0.0
+    overall_completion_percent: float | None = None
+    has_completion_baseline: bool = True
+    days_inactive: int = 0
+    never_accessed: bool = False
+    in_grace_period: bool = False
+    trend_slope: float = 0.0
+    due_activities: int = 0
+    submitted_ungraded_count: int = 0
 
 
 class RecommendedDoc(BaseModel):
@@ -166,7 +240,7 @@ class CourseInsightLLM(BaseModel):
 
     summary_html: str = Field(
         ...,
-        description="Nhận xét sư phạm súc tích bằng tiếng Việt dạng HTML (<p>, <h6>, <ul>, <li>, <strong>; KHÔNG dùng thẻ <img>)",
+        description="Nhận xét tình hình học tập của lớp ngắn gọn, tiếng Việt tự nhiên, dễ hiểu dạng HTML (<p>, <h6>, <ul>, <li>, <strong>; KHÔNG dùng thẻ <img>; KHÔNG lặp lại mã JSON hay thuật ngữ kỹ thuật)",
     )
 
 
@@ -175,7 +249,7 @@ class StudentInsightLLM(BaseModel):
 
     summary_html: str = Field(
         ...,
-        description="Phân tích chi tiết và 3-4 đề xuất cá nhân hóa bằng tiếng Việt dạng HTML (<p>, <h6>, <ul>, <li>, <strong>; KHÔNG dùng thẻ <img>)",
+        description="Nhận xét chi tiết và 3-4 gợi ý hỗ trợ cá nhân hóa bằng tiếng Việt tự nhiên, dễ hiểu dạng HTML (<p>, <h6>, <ul>, <li>, <strong>; KHÔNG dùng thẻ <img>; KHÔNG lặp lại mã JSON hay thuật ngữ kỹ thuật)",
     )
 
 
@@ -186,10 +260,12 @@ class AnalyzeCourseResponse(BaseModel):
     risk_students: list[RiskStudentOutput] = Field(default_factory=list)
     recommended_docs: list[RecommendedDoc] = Field(default_factory=list)
     trend_history: list[CourseSnapshotPoint] = Field(default_factory=list)
+    evaluation_scope: EvaluationScope | None = None
 
 
 class AnalyzeStudentResponse(BaseModel):
     response: str
-    risk_profile: dict[str, Any]
+    risk_profile: StudentRiskProfile
     recommended_docs: list[RecommendedDoc] = Field(default_factory=list)
     trend_history: list[StudentSnapshotPoint] = Field(default_factory=list)
+    evaluation_scope: EvaluationScope | None = None

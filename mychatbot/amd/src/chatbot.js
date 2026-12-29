@@ -3994,7 +3994,24 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const classAvgStr = (rp.class_avg_percent !== null && rp.class_avg_percent !== undefined)
             ? `${rp.class_avg_percent}%`
             : '—';
-        const inactiveStr = rp.never_accessed ? 'Chưa truy cập' : `${rp.days_inactive || 0} ngày`;
+        const hasCompBaseline = rp.has_completion_baseline !== false;
+        const compStr = hasCompBaseline ? `${rp.completion_percent || 0}%` : '—';
+        const compTitle = (hasCompBaseline && rp.overall_completion_percent !== null && rp.overall_completion_percent !== undefined)
+            ? `title="Tiến độ tổng toàn khóa: ${rp.overall_completion_percent}%"`
+            : '';
+        const inactiveStr = rp.never_accessed
+            ? (rp.in_grace_period ? 'Mới ghi danh' : 'Chưa truy cập')
+            : `${rp.days_inactive || 0} ngày`;
+
+        let basisNoteHtml = '';
+        if (rp.evaluation_basis === 'engagement_only') {
+            const noteText = (rp.submitted_ungraded_count && rp.submitted_ungraded_count > 0)
+                ? 'Đã nộp bài đến hạn (đang chờ giảng viên chấm điểm).'
+                : 'Chưa có hoạt động đến hạn để chấm điểm — đang đánh giá theo mức độ truy cập.';
+            basisNoteHtml = `<div class="small text-muted mb-1">${escapeHtml(noteText)}</div>`;
+        } else if (rp.evaluation_basis === 'early_graded') {
+            basisNoteHtml = '<div class="small text-muted mb-1">Đánh giá dựa trên hoạt động học viên đã làm sớm trước hạn.</div>';
+        }
 
         let reasonsHtml = '';
         if (rp.risk_reasons && rp.risk_reasons.length > 0) {
@@ -4009,6 +4026,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     <strong>Hồ sơ rủi ro ML</strong>
                     <span class="risk-badge risk-${escapeHtml(tier)}">${tierLabel} (${rp.risk_score || 0}/100)</span>
                 </div>
+                ${basisNoteHtml}
                 <div class="analytics-kpi-grid student-kpi-grid">
                     <div class="analytics-kpi-card">
                         <span class="kpi-label">Điểm hiện tại</span>
@@ -4018,9 +4036,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         <span class="kpi-label">TB lớp</span>
                         <span class="kpi-value">${classAvgStr}</span>
                     </div>
-                    <div class="analytics-kpi-card">
+                    <div class="analytics-kpi-card" ${compTitle}>
                         <span class="kpi-label">Hoàn thành</span>
-                        <span class="kpi-value">${rp.completion_percent || 0}%</span>
+                        <span class="kpi-value">${compStr}</span>
                     </div>
                     <div class="analytics-kpi-card">
                         <span class="kpi-label">Vắng mặt</span>
@@ -4083,18 +4101,45 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const botAvatarIcon = $('<i>').addClass('fa-solid fa-robot mr-2');
         const botMessageContent = $('<div>').addClass('bot-message');
 
-        // 1. Strip KPIs tổng quan
+        // 1. Strip KPIs tổng quan (có nhận thức phạm vi thời gian)
         const kpis = progress_data.kpis;
+        const evalScope = progress_data.evaluation_scope || null;
         if (kpis) {
+            const hasGradedData = kpis.has_graded_data !== false;
+            const hasCompBaseline = kpis.has_completion_baseline !== false;
+            const meanGradeDisplay = hasGradedData
+                ? `${kpis.mean_grade}% ${formatDeltaBadge(kpis.mean_grade_delta, '%')}`
+                : '—';
+            const avgCompDisplay = hasCompBaseline
+                ? `${kpis.avg_completion}% ${formatDeltaBadge(kpis.avg_completion_delta, '%')}`
+                : '—';
+
+            let scopeNoteHtml = '';
+            if (evalScope && evalScope.total_activities > 0) {
+                const openTotal = (evalScope.open_activities || 0) + (evalScope.due_soon_activities || 0);
+                const extraParts = [];
+                if (openTotal > 0) {
+                    extraParts.push(`${openTotal} đang mở`);
+                }
+                if (evalScope.upcoming_activities > 0) {
+                    extraParts.push(`${evalScope.upcoming_activities} chưa mở`);
+                }
+                if (evalScope.no_deadline_activities > 0) {
+                    extraParts.push(`${evalScope.no_deadline_activities} không giới hạn hạn`);
+                }
+                const extraStr = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
+                scopeNoteHtml = `<div class="small text-muted mb-2">Phạm vi đánh giá: <strong>${evalScope.due_activities}/${evalScope.total_activities}</strong> hoạt động đã đến hạn${escapeHtml(extraStr)}.</div>`;
+            }
+
             const kpiHtml = `
-                <div class="analytics-kpi-grid mb-2">
+                <div class="analytics-kpi-grid mb-1">
                     <div class="analytics-kpi-card">
                         <span class="kpi-label">Điểm TB lớp</span>
-                        <span class="kpi-value">${kpis.mean_grade}% ${formatDeltaBadge(kpis.mean_grade_delta, '%')}</span>
+                        <span class="kpi-value">${meanGradeDisplay}</span>
                     </div>
                     <div class="analytics-kpi-card">
                         <span class="kpi-label">Hoàn thành</span>
-                        <span class="kpi-value">${kpis.avg_completion}% ${formatDeltaBadge(kpis.avg_completion_delta, '%')}</span>
+                        <span class="kpi-value">${avgCompDisplay}</span>
                     </div>
                     <div class="analytics-kpi-card">
                         <span class="kpi-label">Vắng >= 7 ngày</span>
@@ -4107,6 +4152,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         </span>
                     </div>
                 </div>
+                ${scopeNoteHtml}
             `;
             botMessageContent.append(kpiHtml);
         }
@@ -4121,7 +4167,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         const chartWrapper = $('<div>').addClass('chart-wrapper d-flex justify-content-center my-2');
         const chartContent = $('<div>').addClass('chart-message');
 
-        const title = $('<h6>').text('Phân bố điểm tổng kết').addClass('mb-3 text-center border-bottom pb-2');
+        const title = $('<h6>').text('Phân bố điểm theo tiến độ đến hạn').addClass('mb-3 text-center border-bottom pb-2');
         chartContent.append(title);
         const chartContainer = $('<div>').addClass('progress-chart-container d-flex justify-content-around align-items-end');
 
@@ -4152,6 +4198,9 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         }
         if (chartdata.poor_percent > 0) {
             chartContainer.append(createColumn('Yếu (<40%)', chartdata.poor_percent, 'bg-danger', chartdata.bottom_names));
+        }
+        if (chartdata.no_grade_percent > 0) {
+            chartContainer.append(createColumn('Chưa có điểm', chartdata.no_grade_percent, 'bg-secondary', null));
         }
 
         chartWrapper.append(chartContent.append(chartContainer));

@@ -85,6 +85,14 @@ if ! is_moodle_installed; then
         --adminpass="${MOODLE_ADMIN_PASS:?MOODLE_ADMIN_PASS is required}" \
         --adminemail="${MOODLE_ADMIN_EMAIL:-admin@moodlechatbot.me}"
 
+    echo "[moodle-entrypoint] Configuring Moodle default timezone (${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}) and country (${MOODLE_COUNTRY:-VN})..."
+    runuser -u www-data -- php /var/www/html/admin/cli/cfg.php \
+        --name=timezone \
+        --set="${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}"
+    runuser -u www-data -- php /var/www/html/admin/cli/cfg.php \
+        --name=country \
+        --set="${MOODLE_COUNTRY:-VN}"
+
     echo "[moodle-entrypoint] Setting local_mychatbot/fastapi_url to ${FASTAPI_INTERNAL_URL:-http://fastapi-app:8000}..."
     runuser -u www-data -- php /var/www/html/admin/cli/cfg.php \
         --component=local_mychatbot \
@@ -93,6 +101,21 @@ if ! is_moodle_installed; then
 else
     echo "[moodle-entrypoint] Existing Moodle database detected — checking for plugin upgrades..."
     runuser -u www-data -- php /var/www/html/admin/cli/upgrade.php --non-interactive || true
+
+    current_tz="$(runuser -u www-data -- php /var/www/html/admin/cli/cfg.php --name=timezone --no-eol 2>/dev/null || true)"
+    if [ -z "${current_tz}" ] || [ "${current_tz}" = "Australia/Perth" ] || [ "${current_tz}" = "UTC" ] || [ "${current_tz}" = "99" ]; then
+        echo "[moodle-entrypoint] Updating Moodle default timezone to ${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}..."
+        runuser -u www-data -- php /var/www/html/admin/cli/cfg.php \
+            --name=timezone \
+            --set="${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}"
+    fi
+
+    current_country="$(runuser -u www-data -- php /var/www/html/admin/cli/cfg.php --name=country --no-eol 2>/dev/null || true)"
+    if [ -z "${current_country}" ]; then
+        runuser -u www-data -- php /var/www/html/admin/cli/cfg.php \
+            --name=country \
+            --set="${MOODLE_COUNTRY:-VN}"
+    fi
 
     current_url="$(runuser -u www-data -- php /var/www/html/admin/cli/cfg.php --component=local_mychatbot --name=fastapi_url --no-eol 2>/dev/null || true)"
     if [ -z "${current_url}" ] || [ "${current_url}" = "http://127.0.0.1:8000" ]; then

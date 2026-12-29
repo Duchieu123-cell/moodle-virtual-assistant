@@ -1,5 +1,7 @@
 import json
 import logging
+import re
+import unicodedata
 from pathlib import Path
 
 import joblib
@@ -16,6 +18,23 @@ _BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = _BASE_DIR / "model_storage" / "intent_classifier.pkl"
 DATASET_PATH = _BASE_DIR / "data" / "intent_dataset.json"
 CONFIDENCE_THRESHOLD = 0.75
+
+# Chuẩn hóa tên hoạt động Moodle dạng ghép (vd: Quiz1-AlgorithmComplexity -> quiz 1, Assignment2_Pointer -> assignment 2)
+# để từ khóa chuyên ngành trong tên bài không kéo nhầm câu Query (hạn nộp, điểm số) về nhánh RAG.
+_COMPOUND_ACTIVITY_RE = re.compile(
+    r"(?i)\b(quizz?|assignment|assign|btl|lab|bkt|kt|test|exam)\s*(\d+)\s*[-_]\s*[a-z0-9_+.#-]+"
+)
+_ATTACHED_ACTIVITY_NUM_RE = re.compile(
+    r"(?i)\b(quizz?|assignment|assign|btl|lab|bkt|kt|test|exam)(\d+)\b"
+)
+
+
+def normalize_intent_text(text: str) -> str:
+    """Chuẩn hóa nhẹ văn bản trước khi mã hóa: Unicode NFC, tách định danh hoạt động ghép, gom khoảng trắng và chữ thường."""
+    cleaned = unicodedata.normalize("NFC", str(text or ""))
+    cleaned = _COMPOUND_ACTIVITY_RE.sub(r"\1 \2", cleaned)
+    cleaned = _ATTACHED_ACTIVITY_NUM_RE.sub(r"\1 \2", cleaned)
+    return " ".join(cleaned.strip().split()).lower()
 
 
 class IntentClassifier:
@@ -44,7 +63,7 @@ class IntentClassifier:
         with DATASET_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
 
-        texts = [item["text"] for item in data]
+        texts = [normalize_intent_text(item["text"]) for item in data]
         labels = [item["label"] for item in data]
 
         # 2. Convert Text to Vector (Embeddings)
@@ -69,8 +88,9 @@ class IntentClassifier:
             # Fallback nếu chưa có model
             self.train()
 
-        # 1. Vector hóa câu hỏi mới
-        embedding = self.embedder.encode([text])
+        # 1. Chuẩn hóa nhẹ và vector hóa câu hỏi mới
+        normalized_text = normalize_intent_text(text)
+        embedding = self.embedder.encode([normalized_text])
 
         # 2. Dự đoán xác suất cho từng class [prob_class_1, prob_class_2, prob_class_3]
         probs = self.clf.predict_proba(embedding)[0]
@@ -80,7 +100,7 @@ class IntentClassifier:
         predicted_label = int(classes[max_prob_index])
         max_prob = float(probs[max_prob_index])
 
-        logger.debug("Intent probabilities: %s", dict(zip(classes, probs)))
+        logger.debug("Intent probabilities: %s", dict(zip(classes, probs, strict=True)))
 
         # NGƯỠNG AN TOÀN (Threshold):
         # Chỉ khi model CỰC KỲ CHẮC CHẮN (>= 0.75) đó là hỏi DB (2) hoặc Talk (3) thì mới cho đi.

@@ -12,6 +12,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "pydantic>=2.14.1,<3.0.0",
     "pydantic-settings>=2.16.0,<3.0.0",
+    "tzdata>=2024.1; sys_platform == 'win32'",
 
     # LLM & RAG orchestration
     "langchain-core>=1.6.12,<2.0.0",
@@ -80,7 +81,7 @@ tavily-python = "tavily"
 
 [tool.deptry.per_rule_ignores]
 # Runtime implicit deps (khong import truc tiep trong Python code)
-DEP002 = ["uvicorn", "python-multipart"]
+DEP002 = ["uvicorn", "python-multipart", "tzdata"]
 # starlette duoc import CORS trong src/main.py va luon di kem co dinh voi fastapi
 DEP003 = ["starlette"]
 # matplotlib/seaborn chi dung trong script danh gia offline evaluate_model.py

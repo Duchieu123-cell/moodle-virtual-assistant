@@ -8,7 +8,9 @@ services:
       - "--collation-server=utf8mb4_unicode_ci"
       - "--innodb-buffer-pool-size=256M"
       - "--max-allowed-packet=64M"
+      - "--default-time-zone=+07:00"
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
       MYSQL_DATABASE: "${MOODLE_DB_NAME:-moodle}"
       MYSQL_USER: "${MOODLE_DB_USER:-moodleuser}"
       MYSQL_PASSWORD: "${MOODLE_DB_PASS:?MOODLE_DB_PASS is required}"
@@ -34,6 +36,7 @@ services:
     container_name: moodle-es-vi
     restart: unless-stopped
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
       ES_JAVA_OPTS: "-Xms512m -Xmx512m"
       discovery.type: "single-node"
       xpack.security.enabled: "false"
@@ -59,6 +62,8 @@ services:
     env_file:
       - "${ENV_FILE:-.env.prod}"
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
+      APP_TIMEZONE: "${TZ:-Asia/Ho_Chi_Minh}"
       ES_URL: "http://elasticsearch:9200"
       VECTOR_INDEX_NAME: "${VECTOR_INDEX_NAME:-moodle-files-prod}"
     volumes:
@@ -84,7 +89,10 @@ services:
     container_name: moodle-lms
     restart: unless-stopped
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
       APACHE_DOCUMENT_ROOT: "/var/www/html"
+      MOODLE_TIMEZONE: "${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}"
+      MOODLE_COUNTRY: "${MOODLE_COUNTRY:-VN}"
       MOODLE_DB_HOST: "mariadb"
       MOODLE_DB_PORT: "3306"
       MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"
@@ -118,7 +126,10 @@ services:
     restart: unless-stopped
     command: ["cron"]
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
       APACHE_DOCUMENT_ROOT: "/var/www/html"
+      MOODLE_TIMEZONE: "${MOODLE_TIMEZONE:-Asia/Ho_Chi_Minh}"
+      MOODLE_COUNTRY: "${MOODLE_COUNTRY:-VN}"
       MOODLE_DB_HOST: "mariadb"
       MOODLE_DB_PORT: "3306"
       MOODLE_DB_NAME: "${MOODLE_DB_NAME:-moodle}"
@@ -143,6 +154,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
+      TZ: "${TZ:-Asia/Ho_Chi_Minh}"
       APP_DOMAIN: "${APP_DOMAIN:-moodlechatbot.me}"
     volumes:
       - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro

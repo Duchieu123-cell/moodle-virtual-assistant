@@ -42,19 +42,81 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     var currentTheme = 'light';
     var themeSwitchTimer = null;
 
+    // Múi giờ chuẩn IANA thống nhất toàn hệ thống (Moodle, MariaDB, FastAPI, Frontend)
+    var APP_TIMEZONE = 'Asia/Ho_Chi_Minh';
+    var VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+    /**
+     * Tách Unix timestamp (giây) thành các thành phần ngày/giờ cố định theo múi giờ Asia/Ho_Chi_Minh.
+     * Đảm bảo hiển thị đồng nhất trên mọi trình duyệt bất kể múi giờ hệ điều hành.
+     * @param {number} timestampInSeconds
+     * @returns {{year: string, month: string, day: string, hour: string, minute: string, weekday: string}}
+     */
+    function getVnDateParts(timestampInSeconds) {
+        const tsSec = Number(timestampInSeconds) || getCurrentTime();
+        const date = new Date(tsSec * 1000);
+        const weekdayMap = {
+            Sun: 'CN',
+            Mon: 'T2',
+            Tue: 'T3',
+            Wed: 'T4',
+            Thu: 'T5',
+            Fri: 'T6',
+            Sat: 'T7'
+        };
+        try {
+            const formatter = new Intl.DateTimeFormat('en-GB', {
+                timeZone: APP_TIMEZONE,
+                weekday: 'short',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hourCycle: 'h23'
+            });
+            const parts = {};
+            formatter.formatToParts(date).forEach(function(part) {
+                parts[part.type] = part.value;
+            });
+            const rawHour = parts.hour === '24' ? '00' : (parts.hour || '00');
+            return {
+                year: parts.year || '',
+                month: parts.month || '01',
+                day: parts.day || '01',
+                hour: rawHour.padStart(2, '0'),
+                minute: (parts.minute || '00').padStart(2, '0'),
+                weekday: weekdayMap[parts.weekday] || 'T2'
+            };
+        } catch (e) {
+            const shifted = new Date(tsSec * 1000 + VN_OFFSET_MS);
+            const weekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+            return {
+                year: String(shifted.getUTCFullYear()),
+                month: String(shifted.getUTCMonth() + 1).padStart(2, '0'),
+                day: String(shifted.getUTCDate()).padStart(2, '0'),
+                hour: String(shifted.getUTCHours()).padStart(2, '0'),
+                minute: String(shifted.getUTCMinutes()).padStart(2, '0'),
+                weekday: weekdays[shifted.getUTCDay()]
+            };
+        }
+    }
+
     /**
      * Định dạng một Unix timestamp (tính bằng giây)
-     * thành chuỗi ngày giờ (ví dụ: "Wed, Dec 4, 8:06 PM")
+     * thành chuỗi ngày giờ theo múi giờ Asia/Ho_Chi_Minh (ví dụ: "Wed, Dec 4, 8:06 PM")
      * @param {number} timestampInSeconds - Timestamp từ PHP (tính bằng giây)
      */
     function formatTimestamp(timestampInSeconds) {
         const now = new Date(timestampInSeconds * 1000);
         const dateOptions = {
+            timeZone: APP_TIMEZONE,
             weekday: 'short',
             month: 'short',
             day: 'numeric'
         };
         const timeOptions = {
+            timeZone: APP_TIMEZONE,
             hour: 'numeric',
             minute: '2-digit',
             hour12: true
@@ -735,40 +797,31 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
     }
 
     /**
-     * Định dạng thời gian ngắn gọn kiểu Việt Nam (VD: "14:35 03/12")
+     * Định dạng thời gian ngắn gọn kiểu Việt Nam theo múi giờ Asia/Ho_Chi_Minh (VD: "14:35 03/12")
      * @param {number} timestampInSeconds
      * @returns {string}
      */
     function formatShortVnDateTime(timestampInSeconds) {
-        const d = new Date((Number(timestampInSeconds) || getCurrentTime()) * 1000);
-        const hh = String(d.getHours()).padStart(2, '0');
-        const mm = String(d.getMinutes()).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        const mon = String(d.getMonth() + 1).padStart(2, '0');
-        return `${hh}:${mm} ${dd}/${mon}`;
+        const p = getVnDateParts(timestampInSeconds);
+        return `${p.hour}:${p.minute} ${p.day}/${p.month}`;
     }
 
     /**
-     * Tách Unix timestamp (giây) thành các phần của Mini Calendar Date Tile
+     * Tách Unix timestamp (giây) thành các phần của Mini Calendar Date Tile theo múi giờ Asia/Ho_Chi_Minh
      * @param {number} timestampInSeconds
      * @returns {{weekday: string, dateStr: string, timeStr: string}}
      */
     function formatCalendarTileParts(timestampInSeconds) {
-        const d = new Date((Number(timestampInSeconds) || getCurrentTime()) * 1000);
-        const weekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
-        const dd = String(d.getDate()).padStart(2, '0');
-        const mon = String(d.getMonth() + 1).padStart(2, '0');
-        const hh = String(d.getHours()).padStart(2, '0');
-        const min = String(d.getMinutes()).padStart(2, '0');
+        const p = getVnDateParts(timestampInSeconds);
         return {
-            weekday: weekdays[d.getDay()],
-            dateStr: `${dd}/${mon}`,
-            timeStr: `${hh}:${min}`
+            weekday: p.weekday,
+            dateStr: `${p.day}/${p.month}`,
+            timeStr: `${p.hour}:${p.minute}`
         };
     }
 
     /**
-     * Phân tích chuỗi ngày giờ định dạng Việt Nam "HH:MM dd/mm/yyyy" thành đối tượng Date
+     * Phân tích chuỗi ngày giờ định dạng Việt Nam "HH:MM dd/mm/yyyy" (UTC+7) thành đối tượng Date tuyệt đối
      * @param {string} dateStr
      * @returns {Date|null}
      */
@@ -777,7 +830,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
         if (!match) {
             return null;
         }
-        const target = new Date(
+        const utcMs = Date.UTC(
             parseInt(match[5], 10),
             parseInt(match[4], 10) - 1,
             parseInt(match[3], 10),
@@ -785,7 +838,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             parseInt(match[2], 10),
             0,
             0
-        );
+        ) - VN_OFFSET_MS;
+        const target = new Date(utcMs);
         return isNaN(target.getTime()) ? null : target;
     }
 
@@ -4110,8 +4164,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             trendCard.append('<h6 class="mb-2">Xu hướng điểm TB qua các mốc kiểm tra</h6>');
             const trendBars = $('<div class="trend-bars"></div>');
             trends.forEach(pt => {
-                const dt = new Date(pt.timecreated * 1000);
-                const dateLabel = `${dt.getDate()}/${dt.getMonth() + 1}`;
+                const p = getVnDateParts(pt.timecreated);
+                const dateLabel = `${parseInt(p.day, 10)}/${parseInt(p.month, 10)}`;
                 const h = Math.max(8, Math.min(100, pt.mean_grade || 0));
                 trendBars.append(`
                     <div

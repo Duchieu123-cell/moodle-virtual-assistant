@@ -1,21 +1,17 @@
 import re
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from src.core.text_utils import strip_markdown_code_fence
+from src.core.timezone import APP_TZ, format_datetime_vn
 
-try:
-    VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-except Exception:
-    VN_TZ = timezone(timedelta(hours=7))
+# Alias giữ tương thích ngược cho toàn bộ module reminder_bot và tests
+VN_TZ = APP_TZ
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def format_time_vn(timestamp: int) -> str:
-    """Định dạng Unix timestamp sang giờ Việt Nam (UTC+7), an toàn khi chạy trong Docker UTC."""
-    dt = datetime.fromtimestamp(int(timestamp), tz=VN_TZ)
-    return dt.strftime("%H:%M %d/%m/%Y")
+    """Định dạng Unix timestamp sang giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+7), an toàn khi chạy trong Docker."""
+    return format_datetime_vn(int(timestamp), "%H:%M %d/%m/%Y")
 
 
 def clean_plain_reminder(raw_text: str | None) -> str:

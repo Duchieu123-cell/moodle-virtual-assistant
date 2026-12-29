@@ -17,14 +17,6 @@ class user_created {
             return false;
         }
 
-        if (!$DB->record_exists('local_mychatbot_daily_reminder_register', ['userid' => $userid])) {
-            $newsetting = new \stdClass();
-            $newsetting->userid = $userid;
-            $newsetting->registered = 1;
-            $newsetting->remindertime = 21;
-            $DB->insert_record('local_mychatbot_daily_reminder_register', $newsetting);
-        }
-
         if (!$DB->record_exists('local_mychatbot_quiz_reminder_bandit_arms', ['userid' => $userid])) {
             for ($armid = 1; $armid <= 5; $armid++) {
                 $record = new \stdClass();

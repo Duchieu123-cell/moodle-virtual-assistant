@@ -10,6 +10,11 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
+try:
+    from src.modules.intent_classifier.main import normalize_intent_text
+except ModuleNotFoundError:
+    from main import normalize_intent_text
+
 _BASE_DIR = Path(__file__).resolve().parent
 _DATASET_PATH = _BASE_DIR / "data" / "intent_dataset.json"
 _REPORT_IMAGE_PATH = _BASE_DIR / "confusion_matrix_report.png"
@@ -21,7 +26,7 @@ def run_evaluation() -> None:
     with _DATASET_PATH.open("r", encoding="utf-8") as f:
         data = json.load(f)
 
-    texts = [item["text"] for item in data]
+    texts = [normalize_intent_text(item["text"]) for item in data]
     labels = [item["label"] for item in data]
 
     # 2. Chia tập Train / Test (80% Train, 20% Test)

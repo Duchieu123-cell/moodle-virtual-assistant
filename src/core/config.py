@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     VECTOR_INDEX_NAME: str = "moodle-files"
     PROJECT_NAME: str = "moodle-virtual-assistant"
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING"] = "INFO"
+    APP_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 
     # Cấu hình tập trung các model LLM Groq dùng chung trên toàn hệ thống
     LLM_STRONG_MODEL: str = "openai/gpt-oss-120b"

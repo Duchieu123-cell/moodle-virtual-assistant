@@ -2,11 +2,14 @@
 FROM moodlehq/moodle-php-apache:8.2
 
 ARG MOODLE_TAG=v4.5.8
-ENV APACHE_DOCUMENT_ROOT=/var/www/html
+ENV APACHE_DOCUMENT_ROOT=/var/www/html \
+    TZ=Asia/Ho_Chi_Minh
 
-# Đảm bảo có curl và ca-certificates để tải tarball Moodle 4.5.8 chính thức
+# Đảm bảo có curl, ca-certificates và tzdata để đồng bộ múi giờ Asia/Ho_Chi_Minh
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl ca-certificates && \
+    apt-get install -y --no-install-recommends curl ca-certificates tzdata && \
+    ln -snf /usr/share/zoneinfo/Asia/Ho_Chi_Minh /etc/localtime && \
+    echo "Asia/Ho_Chi_Minh" > /etc/timezone && \
     rm -rf /var/lib/apt/lists/*
 
 # Tải mã nguồn Moodle cố định đúng tag v4.5.8 (khớp môi trường phát triển local) vào /var/www/html
@@ -14,8 +17,9 @@ RUN rm -rf /var/www/html/* && \
     curl -fsSL "https://github.com/moodle/moodle/archive/refs/tags/${MOODLE_TAG}.tar.gz" \
         | tar -xz --strip-components=1 -C /var/www/html
 
-# Cấu hình PHP production phù hợp Moodle 4.5 + upload PDF 64MB + timeout LLM 180s
+# Cấu hình PHP production phù hợp Moodle 4.5 + upload PDF 64MB + timeout LLM 180s + múi giờ VN
 RUN cat <<'EOF' > /usr/local/etc/php/conf.d/99-moodle-prod.ini
+date.timezone = Asia/Ho_Chi_Minh
 max_input_vars = 5000
 upload_max_filesize = 64M
 post_max_size = 64M

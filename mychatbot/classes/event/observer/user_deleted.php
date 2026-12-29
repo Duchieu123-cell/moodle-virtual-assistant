@@ -12,7 +12,6 @@ class user_deleted {
         global $DB;
         $userid = $event->objectid;
         
-        $DB->delete_records('local_mychatbot_daily_reminder_register', ['userid' => $userid]);
         $DB->delete_records('local_mychatbot_quiz_reminder_bandit_arms', ['userid' => $userid]);
         return;
     }

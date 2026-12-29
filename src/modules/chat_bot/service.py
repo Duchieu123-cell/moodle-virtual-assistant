@@ -7,6 +7,7 @@ from src.modules.chat_bot.query_bot.schemas import (
     SQLGenerationRequest,
 )
 from src.modules.chat_bot.query_bot.service import QueryService
+from src.modules.chat_bot.query_bot.sql_guard import detect_student_cheating_intent
 from src.modules.chat_bot.rag_bot.service import RagService
 from src.modules.chat_bot.schemas import Message
 from src.modules.chat_bot.talk_bot.service import TalkService
@@ -40,6 +41,24 @@ class ChatService:
     @classmethod
     async def chat(cls, data: Message) -> dict[str, Any]:
         user_msg = data.message
+
+        # 0. Tầng 0 Pre-Router Guard (Tất định, 0 Embedding, 0 LLM):
+        # Chặn sớm học viên hỏi câu hỏi / đáp án / mật khẩu Quiz ngay trước IntentClassifier
+        # để tránh bị tên Quiz chứa từ khóa chuyên ngành (vd: Quiz1-AlgorithmComplexity) kéo sang RAG.
+        if data.role.strip().lower() == "student":
+            early_denial = detect_student_cheating_intent(user_msg)
+            if early_denial is not None:
+                logger.warning(
+                    "Blocked student quiz-cheating intent at ChatService Layer 0 (user_id=%s)",
+                    data.user_id,
+                )
+                response: dict[str, Any] = {
+                    "response": early_denial,
+                    "type": "query_response",
+                }
+                if not data.chat_history:
+                    response["new_conversation_title"] = "Yêu cầu không được phép"
+                return response
 
         # 1. Phân loại Intent bằng Machine Learning (bọc to_thread để không chặn event loop)
         logger.info("Start to classify intent for '%s'", user_msg)

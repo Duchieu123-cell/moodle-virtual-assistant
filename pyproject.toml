@@ -47,7 +47,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    # Danh gia model offline (src/modules/intent_classifier/evaluate_model.py)
+    # Danh gia model offline (src/modules/chat_bot/intent_classifier/evaluate_model.py)
     "matplotlib>=3.11.2,<4.0.0",
     "seaborn>=0.13.2,<1.0.0",
     # Kiem tra dinh ky dependency thua/thieu/transitive

@@ -90,7 +90,7 @@ Thay vì phụ thuộc vào một cơ sở dữ liệu duy nhất, module `src/m
 
 | Module (`src/modules/`) | Công nghệ / Thuật toán | Vai trò chính |
 | :--- | :--- | :--- |
-| `intent_classifier` | `all-MiniLM-L6-v2` + `StandardScaler` + `SVC` | Phân loại tin nhắn `/chat` thành 3 luồng: `1` (RAG), `2` (Query SQL), `3` (Talk). Dùng ngưỡng tự tin `0.75` (fallback an toàn về RAG). |
+| `chat_bot/intent_classifier` | `all-MiniLM-L6-v2` + `StandardScaler` + `SVC` | Phân loại tin nhắn `/chat` thành 3 luồng: `1` (RAG), `2` (Query SQL), `3` (Talk). Dùng ngưỡng tự tin `0.75` (fallback an toàn về RAG). |
 | `chat_bot/rag_bot` | `QueryRefiner` (VI↔EN), Hybrid Search, Groq LLM, Tavily / DDGS | Tinh chỉnh & dịch song ngữ câu hỏi, tìm kiếm song song, chọn lọc tài liệu bằng JSON schema, fallback tìm kiếm Web 2 tầng bất đồng bộ (`AsyncTavilyClient` + `DDGS`/`httpx`/`lxml`), trả về HTML + nguồn trích dẫn. |
 | `chat_bot/query_bot` | Groq LLM, Moodle `{table}` schema | Sinh MySQL `SELECT`, tự sửa lỗi SQL, kiểm soát bảo mật bắt buộc lọc `user_id` với quyền `student`, diễn giải kết quả thành HTML. |
 | `chat_bot/talk_bot` | Groq LLM | Giao tiếp tự nhiên và giới thiệu tính năng hệ thống. |
@@ -131,11 +131,10 @@ Moodle_VirtualAssistant_BE/
 │   │   └── exception.py             # Định nghĩa AppException, InternalServerError, NotFoundError
 │   └── modules/
 │       ├── analyze_bot/             # Phân tích đa tín hiệu, ML Risk Predictor & RAG gợi ý tài liệu
-│       ├── chat_bot/                # Điều phối chat (rag_bot, query_bot, talk_bot)
+│       ├── chat_bot/                # Điều phối chat (intent_classifier, rag_bot, query_bot, talk_bot)
 │       ├── docs_suggest_bot/        # Đề xuất tài liệu ôn tập cho quiz
 │       ├── file_processor/          # Trích xuất PDF, bảng Markdown & lọc trang rác (PyMuPDF)
 │       ├── file_upload/             # Endpoint /ingest/file chạy BackgroundTasks
-│       ├── intent_classifier/       # Dataset, model SVM đã train (.pkl) & script đánh giá
 │       ├── quiz_gen_bot/            # Sinh câu hỏi trắc nghiệm theo thang Bloom
 │       ├── reminder_bot/            # Nhắc nhở Assignment/Quiz (Thompson Sampling + Scheduling)
 │       ├── status_check/            # Health check /status
@@ -175,7 +174,7 @@ TAVILY_API_KEY=your_tavily_api_key
 
 ### 3. Chạy trực tiếp bằng Python (Local với `uv`)
 
-Dự án quản lý môi trường và thư viện theo chuẩn **`pyproject.toml` + `uv`** (xem thêm [docs.astral.sh/uv](https://docs.astral.sh/uv/)). Luôn chạy lệnh từ **thư mục gốc của repository** để các đường dẫn tương đối của model (như `src/modules/intent_classifier/model_storage/intent_classifier.pkl`) được nạp chính xác:
+Dự án quản lý môi trường và thư viện theo chuẩn **`pyproject.toml` + `uv`** (xem thêm [docs.astral.sh/uv](https://docs.astral.sh/uv/)). Luôn chạy lệnh từ **thư mục gốc của repository** để các đường dẫn module `src.*` và tệp model (như `src/modules/chat_bot/intent_classifier/model_storage/intent_classifier.pkl`) được nạp chính xác:
 
 ```bash
 # Cài đặt đầy đủ dependencies (gồm cả nhóm dev: matplotlib, seaborn, deptry) vào .venv
@@ -228,15 +227,14 @@ Khi thay đổi `.env.docker`: chạy `docker compose up -d`. Khi thêm/sửa th
 
 ### 5. Huấn luyện lại & Đánh giá Intent Classifier (tùy chọn)
 
-Khi cập nhật dữ liệu trong `src/modules/intent_classifier/data/intent_dataset.json`:
+Khi cập nhật dữ liệu trong `src/modules/chat_bot/intent_classifier/data/intent_dataset.json`:
 
 ```bash
-# Huấn luyện và ghi đè file intent_classifier.pkl (chạy từ thư mục gốc)
-uv run python -c "from src.modules.intent_classifier.main import IntentClassifier; IntentClassifier().train()"
+# Huấn luyện (kèm 5-fold CV) và ghi đè file intent_classifier.pkl từ thư mục gốc
+uv run python -m src.modules.chat_bot.intent_classifier.train_intent_model
 
 # Chạy báo cáo đánh giá Precision/Recall/F1 & Confusion Matrix (cần nhóm dev từ `uv sync`)
-cd src/modules/intent_classifier
-uv run python evaluate_model.py
+uv run python -m src.modules.chat_bot.intent_classifier.evaluate_model
 ```
 
 ---

@@ -11,7 +11,7 @@ from src.modules.chat_bot.query_bot.sql_guard import detect_student_cheating_int
 from src.modules.chat_bot.rag_bot.service import RagService
 from src.modules.chat_bot.schemas import Message
 from src.modules.chat_bot.talk_bot.service import TalkService
-from src.modules.intent_classifier.main import IntentClassifierSingleton
+from src.modules.chat_bot.intent_classifier import IntentClassifierSingleton
 
 logger = logging.getLogger(__name__)
 

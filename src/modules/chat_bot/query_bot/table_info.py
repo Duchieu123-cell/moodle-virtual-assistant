@@ -1,121 +1,178 @@
+"""
+Mô tả lược đồ CSDL Moodle 4.5 rút gọn, chuẩn xác và an toàn cho QueryBot (Text-to-SQL).
+- CHỈ bao gồm 18 bảng phục vụ tra cứu khóa học, lịch/hạn nộp, trạng thái, điểm số và giảng viên.
+- TUYỆT ĐỐI KHÔNG chứa bảng ngân hàng câu hỏi/đáp án Quiz (question, question_answers, quiz_slots, ...)
+  và KHÔNG chứa cột nhạy cảm (quiz.password, user.password, user.secret, user.lastip, ...).
+"""
+
+ALLOWED_TABLES: frozenset[str] = frozenset(
+    {
+        "user",
+        "course",
+        "enrol",
+        "user_enrolments",
+        "context",
+        "role_assignments",
+        "role",
+        "modules",
+        "course_modules",
+        "course_modules_completion",
+        "quiz",
+        "quiz_grades",
+        "quiz_attempts",
+        "assign",
+        "assign_submission",
+        "assign_grades",
+        "grade_items",
+        "grade_grades",
+    }
+)
+
 table_info = """
-user: store all information about a user
-- id: The unique identifier for the user.
-- auth: The authentication method used by the user.
-- confirmed: Indicates whether the user account has been confirmed.
-- policyagreed: Indicates whether the user has agreed to the policy.
-- deleted: Indicates whether the user account has been deleted.
-- suspended: Indicates whether the user account has been suspended.
-- mnethostid: The MNet host ID associated with the user.
-- username: The username of the user.
-- idnumber: An identification number associated with the user.
-- firstname: The first name of the user.
-- lastname: The last name of the user.
-- email: The email address of the user.
-- phone1: The first phone number of the user.
-- department: The department the user is associated with.
-- address: The address of the user.
-- city: The city of the user.
-- country: The country of the user.
-- firstaccess: The timestamp of the user's first access.
-- lastaccess: The timestamp of the user's last access.
-- lastlogin: The timestamp of the user's last login.
-- currentlogin: The timestamp of the user's current login.
-- description: Additional description or information about the user.
-- timecreated: The timestamp of when the user account was created.
-- lastnamephonetic: The phonetic representation of the user's last name.
-- firstnamephonetic: The phonetic representation of the user's first name.
-- middlename: The middle name of the user.
-- alternatename: An alternate name for the user.
-------
-course: store information about a course
-- id: The unique identifier for the course.
-- category: The category ID associated with the course.
-- fullname: The full name of the course.
-- shortname: The short name of the course.
-- idnumber: An identification number associated with the course.
-- summary: A summary or description of the course.
-- startdate: The start date of the course.
-- enddate: The end date of the course.
-- visible: Indicates whether the course is visible.
-- calendartype: The calendar type preferred for the course.
-- timecreated: The timestamp of when the course was created.
-- timemodified: The timestamp of when the course was last modified.
-- requested: Indicates whether the course has been requested.
-- enablecompletion: Indicates whether completion is enabled for the course.
-- completionnotify: Indicates whether completion notifications are enabled for the course.
-- originalcourseid: The original course ID associated with the course.
-------
-enrol: this is linked to user_enrolments and store information about a enrolment of any users. Combine data of this and user_enrolments can give answers about courses that user enroled. ("đăng ký khóa học", "học khóa học")
-- id: The unique identifier for the enrolment.
-- status: The status of the enrolment.
-- courseid: The ID of the course associated with the enrolment (link to table course: course.id).
-- name: The name of the enrolment.
-- enrolperiod: The enrolment period.
-- enrolstartdate: The start date of the enrolment.
-- roleid: The role ID associated with the enrolment.
-- timecreated: The timestamp of when the enrolment was created.
-- timemodified: The timestamp of when the enrolment was last modified.
-------
-user_enrolments: this is a mapping between user table and enrol and is used to define which enrolment belongs to a user.
-- id: The unique identifier for the user enrolment.
-- status: The status of the user enrolment.
-- enrolid: The ID of the enrolment associated with the user (link to table enrol: enrol.id).
-- userid: The ID of the user associated with the enrolment (link to table user: user.id).
-- timestart: The start timestamp of the user enrolment.
-- timeend: The end timestamp of the user enrolment.
-- modifierid: The ID of the modifier associated with the user enrolment.
-- timecreated: The timestamp of when the user enrolment was created.
-------
-quiz: this table store information about quiz ("bài tập", "bài trắc nghiệm")
-- id: The unique identifier for the quiz.
-- course: The ID of the course associated with the quiz (link to table course: course.id).
-- name: The name of the quiz. ("tên")
-- intro: The introduction or description of the quiz.
-- timeopen: The timestamp when the quiz opens.
-- timeclose: The timestamp when the quiz closes.("ngày hết hạn")
-- timelimit: The time limit for completing the quiz.
-- overduehandling: The handling of overdue submissions.
-- sumgrades: The sum of grades for the quiz. ("điểm tổng", "điểm cuối")
-- grade: The grade obtained for the quiz.
-- timecreated: The timestamp when the quiz was created.
-- timemodified: The timestamp when the quiz was last modified.
-- password: The password required to access the quiz.
-------
-assign: this table store information about assignments ("bài tập lớn")
-- id: The unique identifier for the assignment.("mã")
-- course: The ID of the course associated with the assignment. (Link to table course: course.id)
-- name: The name of the assignment. ("tên")
-- intro: The introduction or description of the assignment.
-- duedate: The due date of the assignment. ("ngày hết hạn")
-- allowsubmissionsfromdate: The date from which submissions are allowed.
-- grade: The grade associated with the assignment. ("điểm")
-- maxattempts: The maximum number of attempts allowed for the assignment.
-- timelimit: The time limit for the assignment.
-------
-quiz_attempts: this table mark the quiz's user attempted. The quiz of user is done when it's "state" is "finished".
-- id: unique code of every quiz attempt.
-- quiz: link to quiz.id
-- userid: link to user.id ("người dùng")
-- state: base on boolean value from the comparison of the value to "finished" ("trạng thái")
-- sumgrades: express total points of an attempt
-------
-assign_submission: this table mark the assignment that is submitted of not. If status = submitted, it's done. ("nộp bài tập lớn")
-- id: unique code of each submission of a assignment of a user.
-- assignment: link to assign.id
-- userid: link to user.id
-- status: base on boolean value from the comparison of the value to "submitted"
-------
-assign_grades
-- id: unique code of each assignment grade of a user.
-- assignment: link to assignment.id
-- userid: link to user.id
-- grade: grade of this assignment for this user. ("điểm")
------
-course_modules: use to link from quiz, assignment to course
-- id: unique code of each quiz or assignment module of a course
-- course: link to course.id
-- module: 1 if assignment, 17 if quiz. link to modules.id
-- instance: link to assign.id if assignment, link to quiz.id if quiz
-------
+=== USERS, COURSES & ENROLMENTS ===
+{user}: thông tin tài khoản người dùng (luôn lọc deleted = 0). KHÔNG bao giờ chọn cột nhạy cảm.
+- id: PK mã người dùng.
+- username: tên đăng nhập.
+- idnumber: mã số sinh viên / giảng viên.
+- firstname, lastname: họ và tên (tên đầy đủ = CONCAT(firstname, ' ', lastname)).
+- email, phone1, department, city, country: thông tin liên hệ.
+- firstaccess, lastaccess, lastlogin, timecreated: Unix timestamp (giây).
+- deleted, suspended: 0 = đang hoạt động, 1 = đã xóa/khóa.
+
+{course}: thông tin khóa học (id > 1 để bỏ qua trang chủ hệ thống; lọc visible = 1 cho học viên).
+- id: PK mã khóa học.
+- fullname, shortname, idnumber: tên đầy đủ, tên viết tắt, mã khóa học.
+- summary: mô tả ngắn khóa học.
+- startdate, enddate: Unix timestamp ngày bắt đầu / kết thúc (0 = không giới hạn).
+- visible: 1 = đang hiển thị, 0 = đang ẩn.
+- enablecompletion: 1 = bật theo dõi tiến độ hoàn thành.
+
+{enrol}: phương thức ghi danh của khóa học.
+- id: PK.
+- courseid: FK -> {course}.id.
+- status: 0 = đang bật.
+- enrol: loại ghi danh (manual, self, ...).
+- roleid: vai trò mặc định.
+
+{user_enrolments}: ánh xạ người dùng đã ghi danh khóa học nào (JOIN {enrol} ON ue.enrolid = e.id).
+- id: PK.
+- status: 0 = ghi danh đang hiệu lực.
+- enrolid: FK -> {enrol}.id.
+- userid: FK -> {user}.id.
+- timestart, timeend, timecreated: Unix timestamp.
+
+{context}: ngữ cảnh phân quyền của Moodle.
+- id: PK.
+- contextlevel: 50 = ngữ cảnh cấp khóa học (COURSE).
+- instanceid: FK -> {course}.id khi contextlevel = 50.
+
+{role_assignments}: gán vai trò cho người dùng trong một ngữ cảnh (dùng để tìm giảng viên / sinh viên trong khóa học).
+- id: PK.
+- roleid: FK -> {role}.id.
+- contextid: FK -> {context}.id.
+- userid: FK -> {user}.id.
+
+{role}: định nghĩa các vai trò trên Moodle.
+- id: PK.
+- name: tên hiển thị vai trò.
+- shortname: mã vai trò chuẩn ('student', 'editingteacher', 'teacher', 'manager').
+
+=== COURSE MODULES & COMPLETION ===
+{modules}: danh mục loại hoạt động Moodle (LUÔN JOIN bảng này thay vì hardcode ID số).
+- id: PK.
+- name: tên loại hoạt động ('quiz', 'assign', 'resource', 'forum', ...).
+
+{course_modules}: ánh xạ từng hoạt động (quiz, assign, tài liệu...) vào khóa học (luôn lọc visible = 1 AND deletioninprogress = 0).
+- id: PK (course_module_id).
+- course: FK -> {course}.id.
+- module: FK -> {modules}.id.
+- instance: FK -> {quiz}.id (khi modules.name = 'quiz') hoặc {assign}.id (khi modules.name = 'assign').
+- visible: 1 = hiển thị, 0 = ẩn.
+- deletioninprogress: 0 = đang hoạt động, 1 = đang xóa.
+- completion: > 0 nếu hoạt động có bật theo dõi hoàn thành.
+
+{course_modules_completion}: trạng thái hoàn thành hoạt động của học viên.
+- id: PK.
+- coursemoduleid: FK -> {course_modules}.id.
+- userid: FK -> {user}.id.
+- completionstate: 0 = chưa hoàn thành, 1 = hoàn thành, 2 = hoàn thành đạt, 3 = hoàn thành chưa đạt.
+- timemodified: Unix timestamp cập nhật.
+
+=== QUIZZES (CHỈ METADATA, ĐIỂM & LƯỢT LÀM — KHÔNG CÓ NỘI DUNG CÂU HỎI/ĐÁP ÁN) ===
+{quiz}: metadata của bài trắc nghiệm ("quiz", "bài kiểm tra trắc nghiệm").
+- id: PK mã quiz.
+- course: FK -> {course}.id.
+- name: tên bài quiz.
+- intro: mô tả ngắn.
+- timeopen: Unix timestamp mở bài (0 = mở ngay).
+- timeclose: Unix timestamp đóng bài / hạn chót (0 = không giới hạn).
+- timelimit: thời lượng làm bài tính bằng giây (0 = không giới hạn).
+- attempts: số lần làm tối đa (0 = không giới hạn).
+- grademethod: cách tính điểm (1=cao nhất, 2=trung bình, 3=lần đầu, 4=lần cuối).
+- sumgrades: tổng điểm thô các câu hỏi trong quiz.
+- grade: THANG ĐIỂM TỐI ĐA hiển thị của quiz (VD: 10.0) — KHÔNG phải điểm học viên đạt được!
+
+{quiz_grades}: ĐIỂM CHÍNH THỨC học viên đạt được cho từng bài quiz (đã quy đổi theo {quiz}.grade và grademethod).
+- id: PK.
+- quiz: FK -> {quiz}.id.
+- userid: FK -> {user}.id.
+- grade: điểm chính thức của học viên (so với {quiz}.grade).
+- timemodified: Unix timestamp chấm điểm.
+
+{quiz_attempts}: chi tiết từng lượt làm quiz (LUÔN lọc preview = 0 để loại bỏ lượt làm thử của giảng viên).
+- id: PK.
+- quiz: FK -> {quiz}.id.
+- userid: FK -> {user}.id.
+- attempt: số thứ tự lượt làm (1, 2, ...).
+- preview: 0 = bài làm thật của học viên, 1 = xem thử.
+- state: trạng thái chuỗi ('finished' = đã nộp, 'inprogress' = đang làm, 'overdue' = quá hạn, 'abandoned' = bỏ dở).
+- timestart, timefinish: Unix timestamp bắt đầu / kết thúc lượt làm.
+- sumgrades: điểm thô của riêng lượt làm đó (trên thang {quiz}.sumgrades).
+
+=== ASSIGNMENTS ===
+{assign}: thông tin bài tập lớn ("assignment", "bài tập").
+- id: PK mã bài tập.
+- course: FK -> {course}.id.
+- name: tên bài tập.
+- intro: mô tả bài tập.
+- allowsubmissionsfromdate: Unix timestamp bắt đầu cho nộp (0 = mở ngay).
+- duedate: Unix timestamp hạn nộp (0 = không có hạn).
+- cutoffdate: Unix timestamp khóa nộp muộn (0 = không khóa).
+- grade: thang điểm tối đa của bài tập.
+- maxattempts: số lần nộp tối đa (-1 = không giới hạn).
+
+{assign_submission}: trạng thái nộp bài tập (LUÔN lọc latest = 1 để lấy lần nộp mới nhất).
+- id: PK.
+- assignment: FK -> {assign}.id.
+- userid: FK -> {user}.id.
+- attemptnumber: số lần nộp (bắt đầu từ 0).
+- latest: 1 = bản nộp mới nhất.
+- status: trạng thái chuỗi ('submitted' = đã nộp, 'draft' = nháp, 'new' = chưa nộp).
+- timecreated, timemodified: Unix timestamp.
+
+{assign_grades}: điểm chấm bài tập lớn (LUÔN lọc grade >= 0 vì Moodle lưu -1 khi chưa chấm).
+- id: PK.
+- assignment: FK -> {assign}.id.
+- userid: FK -> {user}.id.
+- attemptnumber: lần nộp tương ứng.
+- grade: điểm học viên đạt được (so với {assign}.grade; < 0 là chưa chấm).
+- timemodified: Unix timestamp chấm điểm.
+
+=== COURSE GRADEBOOK ===
+{grade_items}: các hạng mục điểm trong sổ điểm khóa học.
+- id: PK.
+- courseid: FK -> {course}.id.
+- itemtype: 'course' = điểm tổng kết khóa học, 'mod' = điểm hoạt động.
+- itemmodule: 'quiz', 'assign' (khi itemtype = 'mod').
+- iteminstance: FK -> {quiz}.id hoặc {assign}.id.
+- itemname: tên hạng mục điểm.
+- grademax, gradepass: điểm tối đa, điểm đạt.
+
+{grade_grades}: điểm tổng hợp của học viên ứng với từng {grade_items}.
+- id: PK.
+- itemid: FK -> {grade_items}.id.
+- userid: FK -> {user}.id.
+- finalgrade: điểm cuối cùng (NULL nếu chưa có điểm).
+- rawgrademax: điểm tối đa.
+- timemodified: Unix timestamp.
 """
